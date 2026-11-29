@@ -11,7 +11,7 @@ MyGotoMode::MyGotoMode(rclcpp::Node &node) : ModeBase(node, kModeName) {
       std::make_shared<px4_ros2::TrajectorySetpointType>(*this);
   _vehicle_local_position =
       std::make_shared<px4_ros2::OdometryLocalPosition>(*this);
-  _vehicle_attitude = std::make_shared<px4_ros2::OdometryAttitude>(*this);
+  // _vehicle_attitude = std::make_shared<px4_ros2::OdometryAttitude>(*this);
 
   UAV_ID = static_cast<uint16_t>(node.get_parameter("UAV_id").as_int());
   // 寫入Telemony 資料用
@@ -184,11 +184,11 @@ bool MyGotoMode::positionReached(
   return position_error < kPositionErrorThreshold;
 }
 
-bool MyGotoMode::headingReached(float target_heading_rad) const {
-  const float heading_error_wrapped =
-      px4_ros2::wrapPi(target_heading_rad - _vehicle_attitude->yaw());
-  return std::fabs(heading_error_wrapped) < kHeadingErrorThreshold;
-}
+// bool MyGotoMode::headingReached(float target_heading_rad) const {
+//   const float heading_error_wrapped =
+//       px4_ros2::wrapPi(target_heading_rad - _vehicle_attitude->yaw());
+//   return std::fabs(heading_error_wrapped) < kHeadingErrorThreshold;
+// }
 
 WaypointTelemetryReport MyGotoMode::recordAndPrintReport(
     size_t wp_index, const Eigen::Vector3f &target_position_m) {

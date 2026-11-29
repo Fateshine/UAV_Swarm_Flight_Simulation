@@ -1,7 +1,8 @@
 #####
-# 這是移除不必要的 PX4 topic後的設定檔，請用此檔案取代原有的 PX4 原始檔
+# 這是移除不必要的 PX4 topic 後的設定檔，請用此檔案取代原有的 PX4 原始檔
 # 原始檔路徑: PX4-Autopilot/src/modules/uxrce_dds_client/dds_topics.yaml
-# 
+# 最終保留數量: 22 個 (publications: 11, subscriptions: 11)
+#
 # This file maps all the topics that are to be used on the uXRCE-DDS client.
 #
 #####
@@ -28,13 +29,13 @@ publications:
   #   type: px4_msgs::msg::CollisionConstraints
   #   rate_limit: 50.
 
-  - topic: /fmu/out/estimator_status_flags
-    type: px4_msgs::msg::EstimatorStatusFlags
-    rate_limit: 5.
+  # - topic: /fmu/out/estimator_status_flags
+  #   type: px4_msgs::msg::EstimatorStatusFlags
+  #   rate_limit: 5.
 
-  - topic: /fmu/out/failsafe_flags
-    type: px4_msgs::msg::FailsafeFlags
-    rate_limit: 5.
+  # - topic: /fmu/out/failsafe_flags
+  #   type: px4_msgs::msg::FailsafeFlags
+  #   rate_limit: 5.
 
   # - topic: /fmu/out/manual_control_setpoint
   #   type: px4_msgs::msg::ManualControlSetpoint
@@ -43,34 +44,34 @@ publications:
   - topic: /fmu/out/message_format_response
     type: px4_msgs::msg::MessageFormatResponse
 
-  - topic: /fmu/out/position_setpoint_triplet
-    type: px4_msgs::msg::PositionSetpointTriplet
-    rate_limit: 5.
+  # - topic: /fmu/out/position_setpoint_triplet
+  #   type: px4_msgs::msg::PositionSetpointTriplet
+  #   rate_limit: 5.
 
   # - topic: /fmu/out/sensor_combined
   #   type: px4_msgs::msg::SensorCombined
 
-  - topic: /fmu/out/timesync_status
-    type: px4_msgs::msg::TimesyncStatus
-    rate_limit: 10.
+  # - topic: /fmu/out/timesync_status
+  #   type: px4_msgs::msg::TimesyncStatus
+  #   rate_limit: 10.
 
-  - topic: /fmu/out/transponder_report
-    type: px4_msgs::msg::TransponderReport
+  # - topic: /fmu/out/transponder_report
+  #   type: px4_msgs::msg::TransponderReport
 
   # - topic: /fmu/out/vehicle_angular_velocity
   #   type: px4_msgs::msg::VehicleAngularVelocity
 
-  - topic: /fmu/out/vehicle_land_detected
-    type: px4_msgs::msg::VehicleLandDetected
-    rate_limit: 5.
+  # - topic: /fmu/out/vehicle_land_detected
+  #   type: px4_msgs::msg::VehicleLandDetected
+  #   rate_limit: 5.
 
-  - topic: /fmu/out/vehicle_attitude
-    type: px4_msgs::msg::VehicleAttitude
-    rate_limit: 50.
+  # - topic: /fmu/out/vehicle_attitude
+  #   type: px4_msgs::msg::VehicleAttitude
+  #   rate_limit: 50.
 
-  - topic: /fmu/out/vehicle_control_mode
-    type: px4_msgs::msg::VehicleControlMode
-    rate_limit: 50.
+  # - topic: /fmu/out/vehicle_control_mode
+  #   type: px4_msgs::msg::VehicleControlMode
+  #   rate_limit: 50.
 
   - topic: /fmu/out/vehicle_command_ack
     type: px4_msgs::msg::VehicleCommandAck
@@ -104,9 +105,9 @@ publications:
   # - topic: /fmu/out/vtol_vehicle_status
   #   type: px4_msgs::msg::VtolVehicleStatus
 
-  - topic: /fmu/out/home_position
-    type: px4_msgs::msg::HomePosition
-    rate_limit: 5.
+  # - topic: /fmu/out/home_position
+  #   type: px4_msgs::msg::HomePosition
+  #   rate_limit: 5.
 
   - topic: /fmu/out/wind
     type: px4_msgs::msg::Wind
@@ -119,9 +120,9 @@ publications:
   - topic: /fmu/out/config_overrides_confirm
     type: px4_msgs::msg::ConfigOverrides
 
-  - topic: /fmu/out/vtx
-    type: px4_msgs::msg::Vtx
-    rate_limit: 1.
+  # - topic: /fmu/out/vtx
+  #   type: px4_msgs::msg::Vtx
+  #   rate_limit: 1.
 
   # - topic: /fmu/out/input_rc
   #   type: px4_msgs::msg::InputRc
@@ -129,6 +130,7 @@ publications:
 
 # Create uORB::Publication
 subscriptions:
+
   - topic: /fmu/in/register_ext_component_request
     type: px4_msgs::msg::RegisterExtComponentRequest
 
@@ -159,8 +161,8 @@ subscriptions:
   - topic: /fmu/in/offboard_control_mode
     type: px4_msgs::msg::OffboardControlMode
 
-  - topic: /fmu/in/onboard_computer_status
-    type: px4_msgs::msg::OnboardComputerStatus
+  # - topic: /fmu/in/onboard_computer_status
+  #   type: px4_msgs::msg::OnboardComputerStatus
 
   # - topic: /fmu/in/obstacle_distance
   #   type: px4_msgs::msg::ObstacleDistance
@@ -168,8 +170,8 @@ subscriptions:
   # - topic: /fmu/in/sensor_optical_flow
   #   type: px4_msgs::msg::SensorOpticalFlow
 
-  - topic: /fmu/in/goto_setpoint
-    type: px4_msgs::msg::GotoSetpoint
+  # - topic: /fmu/in/goto_setpoint
+  #   type: px4_msgs::msg::GotoSetpoint
 
   # - topic: /fmu/in/telemetry_status
   #   type: px4_msgs::msg::TelemetryStatus
@@ -177,14 +179,14 @@ subscriptions:
   - topic: /fmu/in/trajectory_setpoint
     type: px4_msgs::msg::TrajectorySetpoint
 
-  - topic: /fmu/in/vehicle_attitude_setpoint
-    type: px4_msgs::msg::VehicleAttitudeSetpoint
+  # - topic: /fmu/in/vehicle_attitude_setpoint
+  #   type: px4_msgs::msg::VehicleAttitudeSetpoint
 
   # - topic: /fmu/in/vehicle_mocap_odometry
   #   type: px4_msgs::msg::VehicleOdometry
 
-  - topic: /fmu/in/vehicle_rates_setpoint
-    type: px4_msgs::msg::VehicleRatesSetpoint
+  # - topic: /fmu/in/vehicle_rates_setpoint
+  #   type: px4_msgs::msg::VehicleRatesSetpoint
 
   # - topic: /fmu/in/vehicle_visual_odometry
   #   type: px4_msgs::msg::VehicleOdometry
@@ -195,14 +197,14 @@ subscriptions:
   - topic: /fmu/in/vehicle_command_mode_executor
     type: px4_msgs::msg::VehicleCommand
 
-  - topic: /fmu/in/vehicle_thrust_setpoint
-    type: px4_msgs::msg::VehicleThrustSetpoint
+  # - topic: /fmu/in/vehicle_thrust_setpoint
+  #   type: px4_msgs::msg::VehicleThrustSetpoint
 
-  - topic: /fmu/in/vehicle_torque_setpoint
-    type: px4_msgs::msg::VehicleTorqueSetpoint
+  # - topic: /fmu/in/vehicle_torque_setpoint
+  #   type: px4_msgs::msg::VehicleTorqueSetpoint
 
-  - topic: /fmu/in/actuator_motors
-    type: px4_msgs::msg::ActuatorMotors
+  # - topic: /fmu/in/actuator_motors
+  #   type: px4_msgs::msg::ActuatorMotors
 
   # - topic: /fmu/in/actuator_servos
   #   type: px4_msgs::msg::ActuatorServos

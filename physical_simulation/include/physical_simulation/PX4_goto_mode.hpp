@@ -6,8 +6,7 @@
 #include <optional>
 #include <px4_ros2/components/mode.hpp>
 #include <px4_ros2/control/setpoint_types/experimental/trajectory.hpp>
-#include <px4_ros2/control/setpoint_types/multicopter/goto.hpp>
-#include <px4_ros2/odometry/attitude.hpp>
+// #include <px4_ros2/odometry/attitude.hpp>
 #include <px4_ros2/odometry/local_position.hpp>
 #include <px4_ros2/utils/geometry.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -130,15 +129,15 @@ class MyGotoMode : public px4_ros2::ModeBase {
    */
   bool positionReached(const Eigen::Vector3f &target_position_m) const;
 
-  /**
-   * @brief 計算目標航向與當前機頭朝向（Yaw）的誤差，如果誤差小於 7
-   * 度，則判定為「機頭已轉到指定方向」
-   *
-   * @param target_heading_rad 目標航向
-   * @return true 是
-   * @return false 否
-   */
-  bool headingReached(float target_heading_rad) const;
+  //   /**
+  //    * @brief 計算目標航向與當前機頭朝向（Yaw）的誤差，如果誤差小於 7
+  //    * 度，則判定為「機頭已轉到指定方向」
+  //    *
+  //    * @param target_heading_rad 目標航向
+  //    * @return true 是
+  //    * @return false 否
+  //    */
+  //   bool headingReached(float target_heading_rad) const;
 
   /**
    * @brief 填寫並報告當前航點telemony數據
@@ -162,8 +161,8 @@ class MyGotoMode : public px4_ros2::ModeBase {
   std::shared_ptr<px4_ros2::TrajectorySetpointType> _trajectory_setpoint;
   // 用來讀取無人機當前的經緯度與高度。
   std::shared_ptr<px4_ros2::OdometryLocalPosition> _vehicle_local_position;
-  // 用來讀取無人機當前的姿態（包含機頭朝向 Yaw）。
-  std::shared_ptr<px4_ros2::OdometryAttitude> _vehicle_attitude;
+  //   // 用來讀取無人機當前的姿態（包含機頭朝向 Yaw）。
+  //   std::shared_ptr<px4_ros2::OdometryAttitude> _vehicle_attitude;
   // =============================================================================
 
   // 記錄模式剛啟動時的起始位置
