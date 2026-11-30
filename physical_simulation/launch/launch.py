@@ -34,9 +34,10 @@ def generate_launch_description():
 
     # PX4-Autopilot 編譯檔與Gazebo模型路徑
     px4_dir = Path.home() / "PX4-Autopilot"
+    ros2_dir = Path.home() / "ros2_ws"
     px4_bin = px4_dir / "build" / "px4_sitl_default" / "bin" / "px4"
     gz_models_dir = px4_dir / "Tools" / "simulation" / "gz" / "models"
-    gz_worlds_dir = px4_dir / "Tools" / "simulation" / "gz" / "worlds"
+    gz_worlds_dir = ros2_dir / "src" / "PX4_setting"
     gz_server_config = px4_dir / "Tools" / "simulation" / "gz" / "server.config"
     world_file = gz_worlds_dir / "default_simplify.sdf"
 
@@ -64,7 +65,7 @@ def generate_launch_description():
         # 將 Path 物件轉為字串傳入
         world_sdf_file=str(world_file),
         use_composition=False,
-        verbosity_level=3,
+        verbosity_level=4,
     )
     launch_actions.append(gz_server)
 

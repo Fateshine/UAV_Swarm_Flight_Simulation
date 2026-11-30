@@ -5,13 +5,12 @@
       <max_step_size>0.004</max_step_size>
       <real_time_factor>0</real_time_factor>
       <real_time_update_rate>250</real_time_update_rate>
-      <ode>
+      <dart>
+        <collision_detector>bullet</collision_detector>
         <solver>
-          <type>quick</type>
-          <!-- 純無人機模擬降至 10 減少物理引擎 CPU 負載 -->
-          <iters>10</iters>
+          <solver_type>pgs</solver_type>
         </solver>
-      </ode>
+      </dart>
     </physics>
 
     <!-- 世界級系統外掛：只要這裡有定義，Gazebo 就不會再載入預設的 server.config -->

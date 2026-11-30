@@ -214,6 +214,24 @@ void MainControl::ResultCallback(
 }
 
 void MainControl::CancelGoal(int16_t UAV_id) {
+  // 檢查是否沒在執行任務
+  if (!goal_handles_[UAV_id]) {
+    RCLCPP_WARN(this->get_logger(), "UAV %d 目前沒有進行中的任務可取消",
+                UAV_id);
+    return;
+  }
+
+  // 檢查 Goal 狀態
+  const int8_t status = goal_handles_[UAV_id]->get_status();
+  if (status != action_msgs::msg::GoalStatus::STATUS_ACCEPTED &&
+      status != action_msgs::msg::GoalStatus::STATUS_EXECUTING) {
+    // 若已在取消中（STATUS_CANCELING）或已結束（SUCCEEDED / CANCELED /
+    // ABORTED），直接略過
+    RCLCPP_INFO(this->get_logger(), "UAV %d 任務狀態為 %d，不需重複發送取消",
+                UAV_id, status);
+    return;
+  }
+
   Action_clients_[UAV_id]->async_cancel_goal(
       goal_handles_[UAV_id],
       [this, UAV_id](
