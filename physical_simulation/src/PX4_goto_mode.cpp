@@ -208,26 +208,38 @@ WaypointTelemetryReport MyGotoMode::recordAndPrintReport(
   report.actual_duration_s = (now - _segment_start_time).seconds();
   report.time_error_s = report.actual_duration_s - report.desired_duration_s;
 
-  // RCLCPP_INFO(
-  //     node().get_logger(),
-  //     "\n================ [路徑點 #%zu 抵達遙測結算報告] ================\n"
-  //     "  指定目標位置 (NED) : [%.3f, %.3f, %.3f] m\n"
-  //     "  實際抵達位置 (NED) : [%.3f, %.3f, %.3f] m\n"
-  //     "  各軸位置誤差 (XYZ) : [%.3f, %.3f, %.3f] m (總歐氏誤差: %.3f m)\n"
-  //     "  抵達瞬間速度 (NED) : [%.3f, %.3f, %.3f] m/s (合速度: %.3f m/s)\n"
-  //     "  期望抵達時間       : %.2f s (目標速度: %.2f m/s)\n"
-  //     "  實際飛行時間       : %.2f s (時間誤差: %+.2f s)\n"
-  //     "==============================================================",
-  //     report.waypoint_index, report.target_position_ned_m.x(),
-  //     report.target_position_ned_m.y(), report.target_position_ned_m.z(),
-  //     report.actual_position_ned_m.x(), report.actual_position_ned_m.y(),
-  //     report.actual_position_ned_m.z(), report.position_error_ned_m.x(),
-  //     report.position_error_ned_m.y(), report.position_error_ned_m.z(),
-  //     report.position_error_norm_m, report.actual_velocity_ned_m_s.x(),
-  //     report.actual_velocity_ned_m_s.y(), report.actual_velocity_ned_m_s.z(),
-  //     report.actual_speed_norm_m_s, report.desired_duration_s,
-  //     report.configured_max_horiz_speed_m_s, report.actual_duration_s,
-  //     report.time_error_s);
+  // 讀取抵達當下的電量快照
+  {
+    std::scoped_lock<std::mutex> lock(_battery_mutex);
+    report.battery_remaining_pct = _battery_remaining_pct;
+    report.battery_voltage_v = _battery_voltage_v;
+    report.battery_current_a = _battery_current_a;
+    report.battery_discharged_mah = _battery_discharged_mah;
+  }
+
+  RCLCPP_INFO(
+      node().get_logger(),
+      "\n================ [路徑點 #%zu 抵達遙測結算報告] ================\n"
+      "  指定目標位置 (NED) : [%.3f, %.3f, %.3f] m\n"
+      "  實際抵達位置 (NED) : [%.3f, %.3f, %.3f] m\n"
+      "  各軸位置誤差 (XYZ) : [%.3f, %.3f, %.3f] m (總歐氏誤差: %.3f m)\n"
+      "  抵達瞬間速度 (NED) : [%.3f, %.3f, %.3f] m/s (合速度: %.3f m/s)\n"
+      "  期望抵達時間       : %.2f s (目標速度: %.2f m/s)\n"
+      "  實際飛行時間       : %.2f s (時間誤差: %+.2f s)\n"
+      "  目前電量狀態       : %.1f%% (%.2f V, %.2f A, 已耗 %.1f mAh)\n"
+      "==============================================================",
+      report.waypoint_index, report.target_position_ned_m.x(),
+      report.target_position_ned_m.y(), report.target_position_ned_m.z(),
+      report.actual_position_ned_m.x(), report.actual_position_ned_m.y(),
+      report.actual_position_ned_m.z(), report.position_error_ned_m.x(),
+      report.position_error_ned_m.y(), report.position_error_ned_m.z(),
+      report.position_error_norm_m, report.actual_velocity_ned_m_s.x(),
+      report.actual_velocity_ned_m_s.y(), report.actual_velocity_ned_m_s.z(),
+      report.actual_speed_norm_m_s, report.desired_duration_s,
+      report.configured_max_horiz_speed_m_s, report.actual_duration_s,
+      report.time_error_s, report.battery_remaining_pct,
+      report.battery_voltage_v, report.battery_current_a,
+      report.battery_discharged_mah);
 
   // if (telemetry_csv_.is_open()) {
   //   telemetry_csv_ << report.waypoint_index << ',' << std::fixed
@@ -250,7 +262,10 @@ WaypointTelemetryReport MyGotoMode::recordAndPrintReport(
   //                  ','
   //                  << report.configured_max_horiz_speed_m_s << ','
   //                  << report.actual_duration_s << ',' << report.time_error_s
-  //                  << '\n';
+  //                  << ',' << report.battery_remaining_pct << ','
+  //                  << report.battery_voltage_v << ','
+  //                  << report.battery_current_a << ','
+  //                  << report.battery_discharged_mah << '\n';
   //   telemetry_csv_.flush();  // 確保 Ctrl+C 中止模擬時不漏掉最後幾筆
   // }
 
@@ -270,11 +285,13 @@ void MyGotoMode::file_open() {
 
   // 3. 確認開檔成功後寫入表頭
   if (telemetry_csv_.is_open()) {
-    telemetry_csv_ << "wp_idx,"
-                   << "target_x,target_y,target_z,"
-                   << "actual_x,actual_y,actual_z,"
-                   << "err_x,err_y,err_z,err_norm,"
-                   << "vx,vy,vz,speed,"
-                   << "expected_dt,target_speed,actual_dt,time_err\n";
+    telemetry_csv_
+        << "wp_idx,"
+        << "target_x,target_y,target_z,"
+        << "actual_x,actual_y,actual_z,"
+        << "err_x,err_y,err_z,err_norm,"
+        << "vx,vy,vz,speed,"
+        << "expected_dt,target_speed,actual_dt,time_err,"
+        << "battery_pct,battery_v,battery_a,battery_discharged_mah\n";
   }
 }

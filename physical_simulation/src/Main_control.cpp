@@ -331,7 +331,7 @@ nav_msgs::msg::Trajectory::ConstSharedPtr MainControl::TestTrajectory(
   constexpr double kTotalDuration = (kNumPoints - 1) * kDt;  // 60.0 s
   constexpr int kSubSteps = 100;  // 積分細分步數 (0.02s/step)
   constexpr double kSubDt = kDt / kSubSteps;
-  constexpr double kConstSpeed = 12.0;  // 等速模式：12.0 m/s
+  constexpr double kConstSpeed = 8.0;  // 等速模式：8.0 m/s
 
   // 複合轉彎參數：主波 3 個週期 (6 次左右轉向) + 次諧波 1 個週期
   constexpr double kYawAmp1 = 0.65;  // 主偏航擺幅 (~37.2 deg)

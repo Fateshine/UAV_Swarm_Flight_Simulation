@@ -37,6 +37,10 @@ struct WaypointTelemetryReport {
   double desired_duration_s{0.0};             // 期望耗時
   double actual_duration_s{0.0};              // 實際耗時
   double time_error_s{0.0};                   // 時間誤差 (正值代表延遲)
+  float battery_remaining_pct = -1.0f;        // 剩餘電量 (%)，未收到或未知為 -1
+  float battery_voltage_v = 0.0f;             // 目前電壓 (V)
+  float battery_current_a = -1.0f;            // 目前電流 (A)
+  float battery_discharged_mah = -1.0f;       // 累計消耗電量 (mAh)
 };
 
 /**
@@ -168,6 +172,13 @@ class MyGotoMode : public px4_ros2::ModeBase {
   // 記錄模式剛啟動時的起始位置
   Eigen::Vector3f _start_position_m{0.f, 0.f, 0.f};
   bool _start_position_set{false};
+
+  // 無人機的電池資訊
+  mutable std::mutex _battery_mutex;
+  float _battery_remaining_pct = -1.0f;
+  float _battery_voltage_v = 0.0f;
+  float _battery_current_a = -1.0f;
+  float _battery_discharged_mah = -1.0f;
 
   // 航段執行狀態紀錄
   std::vector<WaypointTask> _waypoints;

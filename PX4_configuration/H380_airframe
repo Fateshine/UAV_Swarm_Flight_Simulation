@@ -1,0 +1,83 @@
+#!/bin/sh
+#
+# @name Gazebo Custom H380 (1.6kg)
+#
+# @type Quadrotor
+#
+
+. ${R}etc/init.d/rc.mc_defaults
+
+PX4_SIMULATOR=${PX4_SIMULATOR:=gz}
+PX4_GZ_WORLD=${PX4_GZ_WORLD:=default_simplify}
+PX4_SIM_MODEL=${PX4_SIM_MODEL:=H380}
+
+param set-default SIM_GZ_EN 1
+
+# --- 控制分配（維持與 x500一致配置）---
+param set-default CA_AIRFRAME 0
+param set-default CA_ROTOR_COUNT 4
+
+param set-default CA_ROTOR0_PX 0.138
+param set-default CA_ROTOR0_PY 0.138
+param set-default CA_ROTOR0_KM 0.05
+
+param set-default CA_ROTOR1_PX -0.138
+param set-default CA_ROTOR1_PY -0.138
+param set-default CA_ROTOR1_KM 0.05
+
+param set-default CA_ROTOR2_PX 0.138
+param set-default CA_ROTOR2_PY -0.138
+param set-default CA_ROTOR2_KM -0.05
+
+param set-default CA_ROTOR3_PX -0.138
+param set-default CA_ROTOR3_PY 0.138
+param set-default CA_ROTOR3_KM -0.05
+
+# --- Gazebo 馬達輸出映射（對應外層 SDF maxRotVelocity=1000）---
+param set-default SIM_GZ_EC_FUNC1 101
+param set-default SIM_GZ_EC_FUNC2 102
+param set-default SIM_GZ_EC_FUNC3 103
+param set-default SIM_GZ_EC_FUNC4 104
+
+param set-default SIM_GZ_EC_MIN1 150
+param set-default SIM_GZ_EC_MIN2 150
+param set-default SIM_GZ_EC_MIN3 150
+param set-default SIM_GZ_EC_MIN4 150
+
+param set-default SIM_GZ_EC_MAX1 1000
+param set-default SIM_GZ_EC_MAX2 1000
+param set-default SIM_GZ_EC_MAX3 1000
+param set-default SIM_GZ_EC_MAX4 1000
+
+# --- 懸停油門與連線保護 ---
+# 1.6kg 對應單軸懸停轉速約 677 rad/s，經 [150, 1000] 線性映射後約 0.62
+param set-default MPC_THR_HOVER 0.62
+param set-default NAV_DLL_ACT 2
+
+# --- 運動學上限（實機參數）---
+param set-default MPC_TILTMAX_AIR 35.0
+param set-default MPC_XY_VEL_MAX 8.0
+param set-default MPC_XY_CRUISE 8.0
+param set-default MPC_Z_VEL_MAX_UP 2.5
+param set-default MPC_Z_VEL_MAX_DN 1.5
+param set-default MPC_ACC_HOR 2.5
+param set-default MPC_ACC_HOR_MAX 6.0
+param set-default MPC_ACC_UP_MAX 2.5
+param set-default MPC_ACC_DOWN_MAX 2.5
+param set-default MPC_JERK_AUTO 1.0
+param set-default MPC_JERK_MAX 5.0
+param set-default MPC_YAWRAUTO_MAX 60.0
+param set-default MPC_LAND_SPEED 0.3
+param set-default NAV_ACC_RAD 2.0
+
+# --- 3S 3300mAh 電池模擬（對齊實機參數 與 Gazebo 電池設定）---
+param set-default BAT1_N_CELLS 3
+param set-default BAT1_CAPACITY 3300
+param set-default BAT1_V_CHARGED 4.2
+param set-default BAT1_V_EMPTY 3.3
+param set-default SIM_BAT_DRAIN 720
+
+# --- 氣動阻力係數（依 X500 2.064kg -> 1.60kg 質量比例縮放）---
+param set-default EKF2_BCOEF_X 0.0
+param set-default EKF2_BCOEF_Y 0.0
+param set-default EKF2_MCOEF 0.15
