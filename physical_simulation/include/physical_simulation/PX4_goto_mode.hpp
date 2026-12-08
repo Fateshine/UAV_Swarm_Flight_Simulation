@@ -10,6 +10,7 @@
 #include <px4_ros2/odometry/local_position.hpp>
 #include <px4_ros2/utils/geometry.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/battery_state.hpp>
 #include <string>
 #include <vector>
 
@@ -38,9 +39,10 @@ struct WaypointTelemetryReport {
   double actual_duration_s{0.0};              // 實際耗時
   double time_error_s{0.0};                   // 時間誤差 (正值代表延遲)
   float battery_remaining_pct = -1.0f;        // 剩餘電量 (%)，未收到或未知為 -1
-  float battery_voltage_v = 0.0f;             // 目前電壓 (V)
-  float battery_current_a = -1.0f;            // 目前電流 (A)
-  float battery_discharged_mah = -1.0f;       // 累計消耗電量 (mAh)
+  float battery_voltage_v = 0.0f;             // 本航段平均電壓 (V)
+  float battery_current_a = -1.0f;            // 本航段平均電流 (A)
+  float battery_discharged_mah = 0.0f;        // 累計已耗電量 (mAh)
+  float segment_discharged_mah = 0.0f;        // 新增：本航段消耗電量 (mAh)
 };
 
 /**
@@ -165,6 +167,7 @@ class MyGotoMode : public px4_ros2::ModeBase {
   std::shared_ptr<px4_ros2::TrajectorySetpointType> _trajectory_setpoint;
   // 用來讀取無人機當前的經緯度與高度。
   std::shared_ptr<px4_ros2::OdometryLocalPosition> _vehicle_local_position;
+  rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr _battery_sub;
   //   // 用來讀取無人機當前的姿態（包含機頭朝向 Yaw）。
   //   std::shared_ptr<px4_ros2::OdometryAttitude> _vehicle_attitude;
   // =============================================================================
@@ -179,6 +182,10 @@ class MyGotoMode : public px4_ros2::ModeBase {
   float _battery_voltage_v = 0.0f;
   float _battery_current_a = -1.0f;
   float _battery_discharged_mah = -1.0f;
+  double _seg_voltage_sum_v = 0.0;
+  double _seg_current_sum_a = 0.0;
+  size_t _seg_battery_samples = 0;
+  float _seg_start_discharged_mah = 0.0f;
 
   // 航段執行狀態紀錄
   std::vector<WaypointTask> _waypoints;

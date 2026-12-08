@@ -58,6 +58,12 @@ def generate_launch_description():
     )
     launch_actions.append(set_gz_config)
 
+    set_gz_plugins = AppendEnvironmentVariable(
+        name="GZ_SIM_SYSTEM_PLUGIN_PATH",
+        value=str(ros2_dir / "install" / pkg_name / "lib"),
+    )
+    launch_actions.append(set_gz_plugins)
+
     # =========================================================================
     # 3. 啟動 Gazebo Harmonic 使用 GzServer 模式
     # =========================================================================
@@ -68,11 +74,18 @@ def generate_launch_description():
     )
     launch_actions.append(gz_server)
 
+    bridge_args = ["/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock"]
+    for i in range(UAV_count):
+        uid = i + 1
+        bridge_args.append(
+            f"/model/H380_{uid}/battery/linear_battery/state"
+            "@sensor_msgs/msg/BatteryState[gz.msgs.BatteryState"
+        )
     clock_bridge = Node(
         package="ros_gz_bridge",
         executable="parameter_bridge",
         name="gz_clock_bridge",
-        arguments=["/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock"],
+        arguments=bridge_args,
         output="screen",
     )
     launch_actions.append(clock_bridge)
@@ -139,7 +152,7 @@ def generate_launch_description():
         px4_env["PX4_PARAM_COM_RCL_EXCEPT"] = "4"
         px4_env["PX4_PARAM_NAV_DLL_ACT"] = "0"
         px4_env["PX4_PARAM_CBRK_SUPPLY_CHK"] = "894281"
-        px4_env["PX4_PARAM_SDLOG_MODE"] = "0"
+        px4_env["PX4_PARAM_SDLOG_BACKEND"] = "0"
 
         px4_sitl_process = ExecuteProcess(
             cmd=[

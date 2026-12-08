@@ -18,6 +18,7 @@ find_package(rclcpp_action REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
 # 尋找自定義 Action Package
 find_package(custom_interfaces REQUIRED)
 
@@ -28,6 +29,7 @@ find_package(Eigen3 REQUIRED)
 
 # 尋找 Gazebo 介面庫
 find_package(simulation_interfaces REQUIRED)
+find_package(gz-sim8 REQUIRED)
 
 # ==========================================
 # 元件 1 Main Control (Action Client) SHARED 動態函式庫
@@ -85,6 +87,7 @@ ament_target_dependencies(UAV_node_component
   rclcpp_components
   nav_msgs
   geometry_msgs
+  sensor_msgs
   custom_interfaces
   px4_ros2_cpp
   Eigen3
@@ -98,12 +101,28 @@ rclcpp_components_register_node(UAV_node_component
 )
 
 # ==========================================
+# 元件 3：動態電池電量消耗 SHARED 動態函式庫
+# ==========================================
+
+add_library(DynamicPowerLoadPlugin SHARED
+  src/Dynamic_power_load_plugin.cpp
+)
+target_include_directories(DynamicPowerLoadPlugin PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(DynamicPowerLoadPlugin PRIVATE
+  gz-sim8::gz-sim8
+)
+
+# ==========================================
 # 安裝與輸出設定
 # ==========================================
 # Component 必須安裝在 library 區塊中，讓 rclcpp_components 能透過檔案系統動態載入
 install(TARGETS
   Main_control_component
   UAV_node_component
+  DynamicPowerLoadPlugin
   ARCHIVE DESTINATION lib # 靜態函式庫位置
   LIBRARY DESTINATION lib # 動態/共用函式庫位置
   RUNTIME DESTINATION bin # 可執行檔位置

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <string>
 
 static const std::string kModeName = "Trajectory Mode";
 
@@ -14,7 +15,50 @@ MyGotoMode::MyGotoMode(rclcpp::Node &node) : ModeBase(node, kModeName) {
   // _vehicle_attitude = std::make_shared<px4_ros2::OdometryAttitude>(*this);
 
   UAV_ID = static_cast<uint16_t>(node.get_parameter("UAV_id").as_int());
-  // 寫入Telemony 資料用
+
+  // 訂閱經 ros_gz_bridge 橋接過來的 Gazebo 電池狀態
+  // 開頭必須加 "/" 作為絕對路徑，才不會被加上 /px4_<id>/ 前綴
+  const std::string battery_topic =
+      "/model/H380_" + std::to_string(UAV_ID) + "/battery/linear_battery/state";
+
+  _battery_sub = node.create_subscription<sensor_msgs::msg::BatteryState>(
+      battery_topic, rclcpp::SensorDataQoS(),
+      [this](const sensor_msgs::msg::BatteryState::SharedPtr msg) {
+        std::scoped_lock<std::mutex> lock(_battery_mutex);
+
+        // 確定為有效數值
+        bool valid_v = false;
+        bool valid_a = false;
+
+        if (std::isfinite(msg->voltage)) {
+          _battery_voltage_v = msg->voltage;
+          valid_v = true;
+        }
+        if (std::isfinite(msg->current)) {
+          // Gazebo 放電電流為負值，取絕對值顯示實際放電電流 (A)
+          _battery_current_a = std::fabs(msg->current);
+          valid_a = true;
+        }
+        if (valid_v && valid_a) {
+          _seg_voltage_sum_v += static_cast<double>(_battery_voltage_v);
+          _seg_current_sum_a += static_cast<double>(_battery_current_a);
+          _seg_battery_samples++;
+        }
+
+        if (std::isfinite(msg->capacity) && msg->capacity > 0.0f &&
+            std::isfinite(msg->charge) && msg->charge >= 0.0f) {
+          _battery_remaining_pct =
+              std::clamp((msg->charge / msg->capacity) * 100.0f, 0.0f, 100.0f);
+          _battery_discharged_mah =
+              std::max(0.0f, (msg->capacity - msg->charge) * 1000.0f);
+        } else if (std::isfinite(msg->percentage) && msg->percentage >= 0.0f) {
+          _battery_remaining_pct = (msg->percentage <= 1.0f)
+                                       ? (msg->percentage * 100.0f)
+                                       : msg->percentage;
+        }
+      });
+
+  // 寫入Telemetry 資料用
   // file_open();
 }
 
@@ -163,6 +207,15 @@ void MyGotoMode::initCurrentSegment(const Eigen::Vector3f &target_position_m) {
   _segment_start_pos_m = _vehicle_local_position->positionNed();
   _segment_start_time = node().get_clock()->now();
 
+  // 重置本航段的電池平均統計與起始消耗量
+  {
+    std::scoped_lock<std::mutex> lock(_battery_mutex);
+    _seg_voltage_sum_v = 0.0;
+    _seg_current_sum_a = 0.0;
+    _seg_battery_samples = 0;
+    _seg_start_discharged_mah = _battery_discharged_mah;
+  }
+
   const WaypointTask &task = _waypoints[_current_wp_index];
   const Eigen::Vector3f delta = target_position_m - _segment_start_pos_m;
   const float horiz_distance_m = delta.head<2>().norm();
@@ -208,38 +261,49 @@ WaypointTelemetryReport MyGotoMode::recordAndPrintReport(
   report.actual_duration_s = (now - _segment_start_time).seconds();
   report.time_error_s = report.actual_duration_s - report.desired_duration_s;
 
-  // 讀取抵達當下的電量快照
+  // 結算本航段平均電壓、平均電流與耗電量（若該段未收到新樣本則退回最新快照）
   {
     std::scoped_lock<std::mutex> lock(_battery_mutex);
     report.battery_remaining_pct = _battery_remaining_pct;
-    report.battery_voltage_v = _battery_voltage_v;
-    report.battery_current_a = _battery_current_a;
     report.battery_discharged_mah = _battery_discharged_mah;
+    report.segment_discharged_mah =
+        std::max(0.0f, _battery_discharged_mah - _seg_start_discharged_mah);
+
+    if (_seg_battery_samples > 0) {
+      report.battery_voltage_v = static_cast<float>(
+          _seg_voltage_sum_v / static_cast<double>(_seg_battery_samples));
+      report.battery_current_a = static_cast<float>(
+          _seg_current_sum_a / static_cast<double>(_seg_battery_samples));
+    } else {
+      report.battery_voltage_v = _battery_voltage_v;
+      report.battery_current_a = _battery_current_a;
+    }
   }
 
-  RCLCPP_INFO(
-      node().get_logger(),
-      "\n================ [路徑點 #%zu 抵達遙測結算報告] ================\n"
-      "  指定目標位置 (NED) : [%.3f, %.3f, %.3f] m\n"
-      "  實際抵達位置 (NED) : [%.3f, %.3f, %.3f] m\n"
-      "  各軸位置誤差 (XYZ) : [%.3f, %.3f, %.3f] m (總歐氏誤差: %.3f m)\n"
-      "  抵達瞬間速度 (NED) : [%.3f, %.3f, %.3f] m/s (合速度: %.3f m/s)\n"
-      "  期望抵達時間       : %.2f s (目標速度: %.2f m/s)\n"
-      "  實際飛行時間       : %.2f s (時間誤差: %+.2f s)\n"
-      "  目前電量狀態       : %.1f%% (%.2f V, %.2f A, 已耗 %.1f mAh)\n"
-      "==============================================================",
-      report.waypoint_index, report.target_position_ned_m.x(),
-      report.target_position_ned_m.y(), report.target_position_ned_m.z(),
-      report.actual_position_ned_m.x(), report.actual_position_ned_m.y(),
-      report.actual_position_ned_m.z(), report.position_error_ned_m.x(),
-      report.position_error_ned_m.y(), report.position_error_ned_m.z(),
-      report.position_error_norm_m, report.actual_velocity_ned_m_s.x(),
-      report.actual_velocity_ned_m_s.y(), report.actual_velocity_ned_m_s.z(),
-      report.actual_speed_norm_m_s, report.desired_duration_s,
-      report.configured_max_horiz_speed_m_s, report.actual_duration_s,
-      report.time_error_s, report.battery_remaining_pct,
-      report.battery_voltage_v, report.battery_current_a,
-      report.battery_discharged_mah);
+  // RCLCPP_INFO(
+  //     node().get_logger(),
+  //     "\n================ [路徑點 #%zu 抵達遙測結算報告] ================\n"
+  //     "  指定目標位置 (NED) : [%.3f, %.3f, %.3f] m\n"
+  //     "  實際抵達位置 (NED) : [%.3f, %.3f, %.3f] m\n"
+  //     "  各軸位置誤差 (XYZ) : [%.3f, %.3f, %.3f] m (總歐氏誤差: %.3f m)\n"
+  //     "  抵達瞬間速度 (NED) : [%.3f, %.3f, %.3f] m/s (合速度: %.3f m/s)\n"
+  //     "  期望抵達時間       : %.2f s (目標速度: %.2f m/s)\n"
+  //     "  實際飛行時間       : %.2f s (時間誤差: %+.2f s)\n"
+  //     "  航段電池統計       : 剩餘 %.1f%% | 平均 %.2f V, %.2f A | 本段耗 "
+  //     "%.1fmAh(累計 % .1f mAh)\n"
+  //     "==============================================================",
+  //     report.waypoint_index, report.target_position_ned_m.x(),
+  //     report.target_position_ned_m.y(), report.target_position_ned_m.z(),
+  //     report.actual_position_ned_m.x(), report.actual_position_ned_m.y(),
+  //     report.actual_position_ned_m.z(), report.position_error_ned_m.x(),
+  //     report.position_error_ned_m.y(), report.position_error_ned_m.z(),
+  //     report.position_error_norm_m, report.actual_velocity_ned_m_s.x(),
+  //     report.actual_velocity_ned_m_s.y(), report.actual_velocity_ned_m_s.z(),
+  //     report.actual_speed_norm_m_s, report.desired_duration_s,
+  //     report.configured_max_horiz_speed_m_s, report.actual_duration_s,
+  //     report.time_error_s, report.battery_remaining_pct,
+  //     report.battery_voltage_v, report.battery_current_a,
+  //     report.segment_discharged_mah, report.battery_discharged_mah);
 
   // if (telemetry_csv_.is_open()) {
   //   telemetry_csv_ << report.waypoint_index << ',' << std::fixed
@@ -265,6 +329,7 @@ WaypointTelemetryReport MyGotoMode::recordAndPrintReport(
   //                  << ',' << report.battery_remaining_pct << ','
   //                  << report.battery_voltage_v << ','
   //                  << report.battery_current_a << ','
+  //                  << report.segment_discharged_mah << ','
   //                  << report.battery_discharged_mah << '\n';
   //   telemetry_csv_.flush();  // 確保 Ctrl+C 中止模擬時不漏掉最後幾筆
   // }
@@ -285,13 +350,13 @@ void MyGotoMode::file_open() {
 
   // 3. 確認開檔成功後寫入表頭
   if (telemetry_csv_.is_open()) {
-    telemetry_csv_
-        << "wp_idx,"
-        << "target_x,target_y,target_z,"
-        << "actual_x,actual_y,actual_z,"
-        << "err_x,err_y,err_z,err_norm,"
-        << "vx,vy,vz,speed,"
-        << "expected_dt,target_speed,actual_dt,time_err,"
-        << "battery_pct,battery_v,battery_a,battery_discharged_mah\n";
+    telemetry_csv_ << "wp_idx,"
+                   << "target_x,target_y,target_z,"
+                   << "actual_x,actual_y,actual_z,"
+                   << "err_x,err_y,err_z,err_norm,"
+                   << "vx,vy,vz,speed,"
+                   << "expected_dt,target_speed,actual_dt,time_err,"
+                   << "battery_pct,battery_avg_v,battery_avg_a,"
+                   << "segment_discharged_mah,battery_discharged_mah\n";
   }
 }

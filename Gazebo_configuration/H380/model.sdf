@@ -15,7 +15,7 @@
       <motorConstant>8.54858e-06</motorConstant>
       <momentConstant>0.016</momentConstant>
       <commandSubTopic>command/motor_speed</commandSubTopic>
-      <motorNumber>0</motorNumber>
+      <actuator_number>0</actuator_number>
       <rotorDragCoefficient>8.06428e-05</rotorDragCoefficient>
       <rollingMomentCoefficient>1e-06</rollingMomentCoefficient>
       <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
@@ -32,7 +32,7 @@
       <motorConstant>8.54858e-06</motorConstant>
       <momentConstant>0.016</momentConstant>
       <commandSubTopic>command/motor_speed</commandSubTopic>
-      <motorNumber>1</motorNumber>
+      <actuator_number>1</actuator_number>
       <rotorDragCoefficient>8.06428e-05</rotorDragCoefficient>
       <rollingMomentCoefficient>1e-06</rollingMomentCoefficient>
       <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
@@ -49,7 +49,7 @@
       <motorConstant>8.54858e-06</motorConstant>
       <momentConstant>0.016</momentConstant>
       <commandSubTopic>command/motor_speed</commandSubTopic>
-      <motorNumber>2</motorNumber>
+      <actuator_number>2</actuator_number>
       <rotorDragCoefficient>8.06428e-05</rotorDragCoefficient>
       <rollingMomentCoefficient>1e-06</rollingMomentCoefficient>
       <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
@@ -66,25 +66,53 @@
       <motorConstant>8.54858e-06</motorConstant>
       <momentConstant>0.016</momentConstant>
       <commandSubTopic>command/motor_speed</commandSubTopic>
-      <motorNumber>3</motorNumber>
+      <actuator_number>3</actuator_number>
       <rotorDragCoefficient>8.06428e-05</rotorDragCoefficient>
       <rollingMomentCoefficient>1e-06</rollingMomentCoefficient>
       <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
       <motorType>velocity</motorType>
     </plugin>
-    <plugin filename="gz-sim-linearbatteryplugin-system"
+  <plugin filename="gz-sim-linearbatteryplugin-system"
       name="gz::sim::systems::LinearBatteryPlugin">
       <battery_name>linear_battery</battery_name>
-      <voltage>12.6</voltage>
-      <open_circuit_voltage_constant_coef>12.6</open_circuit_voltage_constant_coef>
-      <open_circuit_voltage_linear_coef>-2.7</open_circuit_voltage_linear_coef>
-      <initial_charge>3.3</initial_charge>
-      <capacity>3.3</capacity>
-      <resistance>0.06</resistance>
-      <smooth_current_tau>1.9499</smooth_current_tau>
-      <power_load>180.0</power_load>
-      <start_draining>false</start_draining>
+      <voltage>16.8</voltage>
+      <open_circuit_voltage_constant_coef>16.8</open_circuit_voltage_constant_coef>
+      <open_circuit_voltage_linear_coef>-2.86</open_circuit_voltage_linear_coef>
+      <initial_charge>4.2</initial_charge>
+      <capacity>4.2</capacity>
+      <resistance>0.03</resistance>
+      <smooth_current_tau>0.5</smooth_current_tau>
+      <power_load>0.0</power_load>
+      <start_draining>true</start_draining>
       <fix_issue_225>true</fix_issue_225>
+    </plugin>
+    <plugin filename="libDynamicPowerLoadPlugin.so"
+      name="h380_plugins::DynamicPowerLoadPlugin">
+      <battery_name>linear_battery</battery_name>
+      <base_link_name>base_link</base_link_name>
+
+      <!-- 對齊 H380/model.sdf 中 MulticopterMotorModel 的數值 -->
+      <motor_constant_kf>8.54858e-6</motor_constant_kf>
+      <rotor_velocity_slowdown_sim>10.0</rotor_velocity_slowdown_sim>
+
+      <!-- 依實機螺旋槳與馬達規格書填入 -->
+      <rotor_radius>0.1143</rotor_radius>
+      <num_blades>2</num_blades>
+      <mean_chord>0.022</mean_chord>
+      <induced_power_factor>1.15</induced_power_factor>
+      <profile_drag_coeff>0.015</profile_drag_coeff>
+      <advance_ratio_coeff>4.65</advance_ratio_coeff>
+      <rotor_inertia>3.5e-5</rotor_inertia>
+      <body_drag_area>0.035 0.035 0.060</body_drag_area>
+
+      <!-- 無刷馬達與電調實機參數 -->
+      <motor_kv>920.0</motor_kv>
+      <motor_resistance>0.12</motor_resistance>
+      <motor_no_load_current>0.50</motor_no_load_current>
+      <esc_resistance>0.02</esc_resistance>
+      <esc_switching_efficiency>0.96</esc_switching_efficiency>
+      <esc_idle_power>0.4</esc_idle_power>
+      <avionics_power>12.0</avionics_power>
     </plugin>
   </model>
 </sdf>
