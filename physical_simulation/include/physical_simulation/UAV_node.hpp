@@ -7,14 +7,16 @@
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <std_msgs/msg/u_int16.hpp>
+#include <string>
 #include <thread>
 
 #include "custom_interfaces/action/flight.hpp"
+#include "physical_simulation/Ardupilot_control.hpp"
 #include "physical_simulation/PX4_executor.hpp"
 
 /**
- * @class UAVNode
- * @brief 用於控制飛控，讓無人機飛行，並接收來自maincontrol的指令
+- @class UAVNode
+- @brief 用於控制飛控，讓無人機飛行，並接收來自maincontrol的指令
  */
 class UAVNode final : public rclcpp::Node {
  public:
@@ -22,9 +24,9 @@ class UAVNode final : public rclcpp::Node {
   using FlightGoalHandle = rclcpp_action::ServerGoalHandle<FlightAction>;
 
   /**
-   * @brief 初始化
+- @brief 初始化
    *
-   * @param options Node設定細節(Component,Zero copy)
+- @param options Node設定細節(Component,Zero copy)
    */
   explicit UAVNode(const rclcpp::NodeOptions &options);
   virtual ~UAVNode() override = default;
@@ -56,6 +58,7 @@ class UAVNode final : public rclcpp::Node {
   // 用來在背景定時發送 Feedback
   rclcpp::TimerBase::SharedPtr _feedback_timer;
 
+  // ===== PX4 成員 =====
   // 發送PX4指令topic
   rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr
       _vehicle_command_pub;
@@ -75,6 +78,16 @@ class UAVNode final : public rclcpp::Node {
   std::unique_ptr<MyGotoMode> _goto_mode;
   // 內部自訂義 PX4 class
   std::unique_ptr<MyGotoExecutor> _goto_executor;
+
+  // ===== ArduPilot 成員 =====
+  // 是否使用 ArduPilot（由 config 檔 flight_controller 決定，預設 false=PX4）
+  bool is_ardupilot_{false};
+  // ArduPilot 多機命名空間前綴（多機為 "/ap_"，對應 /ap_1 ~ /ap_10）
+  std::string ap_ns_prefix_{"/ap_"};
+  // ArduPilot 起飛高度（<= 0 時自動取第一個航點 Z 高度）
+  float ap_takeoff_alt_m_{0.0f};
+  // 內部自訂義 ArduPilot class
+  std::unique_ptr<ArdupilotController> ardupilot_controller_;
 
   /**
    * @brief 接收所有參數
@@ -99,6 +112,12 @@ class UAVNode final : public rclcpp::Node {
    *
    */
   void initPX4Connection();
+
+  /**
+   * @brief 啟動 ArduPilot 連線與起飛前檢查監控
+   *
+   */
+  void initArdupilotConnection();
 
   /**
    * @brief 處理目標訊息
@@ -133,6 +152,14 @@ class UAVNode final : public rclcpp::Node {
    * @param goal_handle 用於追蹤、控制和更新一個特定 Action Goal 的生命週期狀態
    */
   void ExecuteFlight(const std::shared_ptr<FlightGoalHandle> goal_handle);
+
+  /**
+   * @brief ArduPilot 實際目標執行函式
+   *
+   * @param goal_handle 用於追蹤、控制和更新一個特定 Action Goal 的生命週期狀態
+   */
+  void ExecuteArdupilotFlight(
+      const std::shared_ptr<FlightGoalHandle> goal_handle);
 
   /**
    * @brief 下達 PX4 飛行指令

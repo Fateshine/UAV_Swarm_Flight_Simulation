@@ -11,7 +11,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17) 
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# find dependencies
+# find ros2 dependencies
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
@@ -19,13 +19,18 @@ find_package(rclcpp_components REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
-# 尋找自定義 Action Package
+find_package(geographic_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
+# 尋找自定義 Action 訊息 Package
 find_package(custom_interfaces REQUIRED)
 
 # 尋找 PX4 ROS 2 C++ 介面庫與 Eigen 矩陣運算庫
 find_package(px4_ros2_cpp REQUIRED)
 find_package(eigen3_cmake_module REQUIRED)
 find_package(Eigen3 REQUIRED)
+
+# 尋找 Ardupilot ROS 2 C++ 介面庫
+find_package(ardupilot_msgs REQUIRED)
 
 # 尋找 Gazebo 介面庫
 find_package(simulation_interfaces REQUIRED)
@@ -70,6 +75,7 @@ add_library(UAV_node_component SHARED
   src/UAV_node.cpp
   src/PX4_goto_mode.cpp
   src/PX4_executor.cpp
+  src/Ardupilot_control.cpp
 )
 
 # 設定標頭檔路徑 (讓 cpp 找得到 hpp)
@@ -91,6 +97,9 @@ ament_target_dependencies(UAV_node_component
   custom_interfaces
   px4_ros2_cpp
   Eigen3
+  std_srvs
+  geographic_msgs
+  ardupilot_msgs
 )
 
 # 註冊外掛節點

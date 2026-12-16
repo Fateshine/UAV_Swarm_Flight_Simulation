@@ -10,13 +10,14 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>eigen3_cmake_module</buildtool_depend>
 
-
   <!-- 核心 ROS 2 依賴 -->
   <depend>rclcpp</depend>
   <depend>rclcpp_action</depend>
   <depend>rclcpp_components</depend>
 
   <!-- 訊息與自定義介面依賴 -->
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
   <depend>nav_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>sensor_msgs</depend>
@@ -25,9 +26,16 @@
   <!-- 模擬器自定義介面依賴 -->
   <depend>simulation_interfaces</depend>
   
-  <!-- PX4訊息與介面依賴 -->
+  <!-- PX4 訊息與介面依賴 -->
   <depend>px4_ros2_cpp</depend>
   <depend>eigen</depend>
+
+  <!-- ArduPilot 訊息與介面依賴 -->
+  <depend>ardupilot_msgs</depend>
+
+  <!-- Launch 執行期依賴 -->
+  <exec_depend>ros_gz_sim</exec_depend>
+  <exec_depend>ros_gz_bridge</exec_depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>

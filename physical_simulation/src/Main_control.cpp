@@ -40,7 +40,7 @@ void MainControl::Ros2MsgInit() {
   callback_group_Reentrant_ =
       rclcpp::Node::create_callback_group(rclcpp::CallbackGroupType::Reentrant);
   for (size_t i = 1; i <= UAV_num_; ++i) {
-    std::string action_name = "/px4_" + std::to_string(i) + "/navigate";
+    std::string action_name = "/uav_" + std::to_string(i) + "/navigate";
     std::shared_ptr<rclcpp_action::Client<FlightAction>> action_client =
         rclcpp_action::create_client<FlightAction>(
             this, action_name, callback_group_Reentrant_,
