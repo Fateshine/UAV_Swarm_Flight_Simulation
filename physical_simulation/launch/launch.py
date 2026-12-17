@@ -69,12 +69,8 @@ def generate_launch_description():
     ap_gz_plugin_dir = ap_dir / "ardupilot_gazebo" / "build"
     ap_parm_file = ap_dir / "params" / "dds_udp.parm"
     ap_docker_image = "ardupilot-copter:4.7.3"
-    ap_agent_image = (
-        "micro-ros-agent:jazzy"  # 若用官方映像請改為 microros/micro-ros-agent:jazzy
-    )
-    ap_sitl_bin_in_container = (
-        "/ardupilot/build/sitl/bin/arducopter"  # 必須是容器內路徑的 str
-    )
+    ap_agent_image = "microros/micro-ros-agent:jazzy"
+    ap_sitl_bin_in_container = "/ardupilot/build/sitl/bin/arducopter"
 
     # 自訂目錄放最前面，優先解析自訂模型與世界檔
     resource_paths = [str(gz_custom_dir), str(px4_models_dir)]
@@ -247,7 +243,7 @@ def generate_launch_description():
                 "container_name": "ap_micro_ros_agent",
                 "network_mode": "host",
                 "init": True,
-                "command": ["udp4", "-p", "2019"],
+                "command": ["udp4", "-p", "2019", "-v", "3"],
             }
         }
 
@@ -265,28 +261,28 @@ def generate_launch_description():
                 encoding="utf-8",
             )
 
-            # 6B.3 定義該機對應的 ArduPilot SITL 服務（--instance i 自動對接 9002 + 10*i）
+            # 6B.3：掛載主機 arducopter、獨立 /tmp 工作目錄、移除 -S 並加上 --serial0 tcp:0
+            base_parm = "/ardupilot/Tools/autotest/default_params/copter.parm"
             volumes = [
                 f"{ap_src_dir}:/ardupilot:ro",
                 f"{instance_parm}:/tmp/uav_{uid}.parm:ro",
             ]
             if ap_parm_file.exists():
                 volumes.append(f"{ap_parm_file}:/tmp/dds_udp.parm:ro")
-                defaults_arg = f"/tmp/dds_udp.parm,/tmp/uav_{uid}.parm"
+                defaults_arg = f"{base_parm},/tmp/dds_udp.parm,/tmp/uav_{uid}.parm"
             else:
-                defaults_arg = f"/tmp/uav_{uid}.parm"
+                defaults_arg = f"{base_parm},/tmp/uav_{uid}.parm"
 
-            sitl_svc_name = f"ardupilot_sitl_{uid}"
-            compose_services[sitl_svc_name] = {
+            compose_services[f"ardupilot_sitl_{uid}"] = {
                 "image": ap_docker_image,
                 "container_name": f"ardupilot_sitl_{uid}",
                 "network_mode": "host",
                 "init": True,
+                "working_dir": "/tmp",
                 "depends_on": ["micro_ros_agent"],
                 "volumes": volumes,
                 "command": [
                     ap_sitl_bin_in_container,
-                    "-S",
                     "--model",
                     "JSON",
                     "--speedup",
@@ -295,6 +291,8 @@ def generate_launch_description():
                     "0",
                     "--instance",
                     str(i),
+                    "--serial0",
+                    "tcp:0",
                     "--defaults",
                     defaults_arg,
                 ],
@@ -346,6 +344,15 @@ def generate_launch_description():
                     {"flight_controller": fc_param_value},
                 ],
                 extra_arguments=[{"use_intra_process_comms": True}],
+                remappings=[
+                    ("/ap_1/pose/filtered", "/ap/pose/filtered"),
+                    ("/ap_1/twist/filtered", "/ap/twist/filtered"),
+                    ("/ap_1/cmd_vel", "/ap/cmd_vel"),
+                    ("/ap_1/prearm_check", "/ap/prearm_check"),
+                    ("/ap_1/mode_switch", "/ap/mode_switch"),
+                    ("/ap_1/arm_motors", "/ap/arm_motors"),
+                    ("/ap_1/experimental/takeoff", "/ap/experimental/takeoff"),
+                ],
             )
             composable_nodes.append(uav_node)
 

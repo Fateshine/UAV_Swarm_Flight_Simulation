@@ -151,6 +151,11 @@ class ArdupilotController {
   float max_horiz_vel_nominal_m_s_{0.0f};
   float max_vert_vel_nominal_m_s_{0.0f};
 
+  bool has_prev_rel_enu_{false};
+  Eigen::Vector3f prev_rel_enu_{Eigen::Vector3f::Zero()};
+  bool entered_capture_sphere_{false};
+  float min_capture_dist_m_{1e9f};
+
   // 本地 ENU 狀態（由 /ap/pose/filtered 與 /ap/twist/filtered 更新）
   bool has_pose_{false};
   bool has_home_{false};

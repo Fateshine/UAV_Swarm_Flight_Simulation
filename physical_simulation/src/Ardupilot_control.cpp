@@ -14,15 +14,15 @@ constexpr uint8_t kCopterModeGuided = 4;
 constexpr auto kControlPeriod = 20ms;  // 50 Hz 閉迴路速度更新
 
 // 物理速度上限（請同步對齊 ArduPilot WPNAV_SPEED / WPNAV_SPEED_UP, DN）
-constexpr float kPhysicalMaxHorizSpeed = 17.0f;
-constexpr float kPhysicalMaxVertSpeed = 5.0f;
+constexpr float kPhysicalMaxHorizSpeed = 8.0f;
+constexpr float kPhysicalMaxVertSpeed = 2.5f;
 
 // 剩餘時間下限保護（與 MyGotoMode 相同，避免除零暴衝或反向）
 constexpr float kMinHorizTimeRemS = 0.25f;
 constexpr float kMinVertTimeRemS = 0.40f;
 
 // 抵達判定與起飛門檻（請對齊 PX4_goto_mode.hpp 的 kPositionErrorThreshold）
-constexpr float kPositionErrorThresholdM = 1.0f;
+constexpr float kPositionErrorThresholdM = 1.5f;
 constexpr float kTakeoffAltToleranceM = 0.5f;
 constexpr float kAirborneThresholdM = 1.0f;
 
@@ -110,7 +110,7 @@ ArdupilotController::ArdupilotController(
   timer_->cancel();
 
   // 需要寫出 CSV 遙測檔時可解除註解
-  // fileOpen();
+  fileOpen();
 
   RCLCPP_INFO(
       node_.get_logger(),
@@ -475,57 +475,107 @@ void ArdupilotController::onTimer() {
         const Eigen::Vector3f pos_err_enu = wp.target_enu_m - current_rel_enu;
         const Eigen::Vector2f horiz_vec = pos_err_enu.head<2>();
         const float horiz_dist_m = horiz_vec.norm();
-        const float z_err_m = pos_err_enu.z();
+        const float cur_dist_3d = pos_err_enu.norm();
+
+        const Eigen::Vector3f seg_vec =
+            wp.target_enu_m - segment_start_pos_enu_;
+        const float seg_len = seg_vec.norm();
+        const Eigen::Vector3f seg_dir = (seg_len > 1e-3f)
+                                            ? Eigen::Vector3f(seg_vec / seg_len)
+                                            : Eigen::Vector3f(0.0f, 0.0f, 0.0f);
 
         const float desired_duration_s = std::max(wp.desired_duration_s, 0.2f);
         const float elapsed_s =
             static_cast<float>((now - segment_start_time_).seconds());
-        const float remaining_time_s = desired_duration_s - elapsed_s;
         const bool is_final_waypoint =
             (current_wp_idx_ == waypoints_.size() - 1);
 
-        // 1. 水平速度：剩餘距離 / 剩餘時間；僅最後一點套用減速包絡線避免過衝
-        const float eff_horiz_rem_s =
-            std::max(remaining_time_s, kMinHorizTimeRemS);
-        float target_horiz_speed = horiz_dist_m / eff_horiz_rem_s;
+        // 1. 時間參數化參考點 + 前饋速度 + 位置回饋（消除 1/remaining_time
+        // 暴衝與彎道側偏）
+        const float alpha =
+            std::clamp(elapsed_s / desired_duration_s, 0.0f, 1.0f);
+        const Eigen::Vector3f ref_pos_enu =
+            segment_start_pos_enu_ + alpha * seg_vec;
+        const Eigen::Vector3f track_err_enu = ref_pos_enu - current_rel_enu;
+
+        Eigen::Vector3f vel_ff_enu = Eigen::Vector3f::Zero();
+        if (elapsed_s <= desired_duration_s) {
+          vel_ff_enu = seg_vec / desired_duration_s;
+        } else if (!is_final_waypoint && pos_err_enu.dot(seg_dir) > 0.0f) {
+          // 中間航點微幅超時且尚未越過目標時（如 WP #1
+          // 從靜止起步），維持適度前饋； 一旦越過目標 (dot <= 0)
+          // 立即撤除前饋，改由純位置回饋平順拉回
+          vel_ff_enu = (seg_vec / desired_duration_s) * 0.6f;
+        }
+
+        constexpr float kTrackKpXY = 2.0f;  // s^-1
+        constexpr float kTrackKpZ = 2.5f;   // s^-1
+
+        Eigen::Vector3f vel_cmd_enu;
+        vel_cmd_enu.x() = vel_ff_enu.x() + kTrackKpXY * track_err_enu.x();
+        vel_cmd_enu.y() = vel_ff_enu.y() + kTrackKpXY * track_err_enu.y();
+        vel_cmd_enu.z() = vel_ff_enu.z() + kTrackKpZ * track_err_enu.z();
+
+        // 僅最後一點套用煞車包絡線，平順減速停在終點
         if (is_final_waypoint) {
-          target_horiz_speed =
-              std::min(target_horiz_speed, 1.5f * horiz_dist_m);
-        }
-        target_horiz_speed =
-            std::min(target_horiz_speed, kPhysicalMaxHorizSpeed);
+          constexpr float kFinalBrakeAccelXY = 4.0f;
+          constexpr float kFinalBrakeAccelZ = 2.5f;
+          constexpr float kFinalApproachKp = 1.8f;
 
-        Eigen::Vector2f vel_xy_enu = Eigen::Vector2f::Zero();
-        if (horiz_dist_m > 0.05f) {
-          vel_xy_enu = (horiz_vec / horiz_dist_m) * target_horiz_speed;
+          const float brake_v_xy =
+              std::min(kFinalApproachKp * horiz_dist_m,
+                       std::sqrt(2.0f * kFinalBrakeAccelXY *
+                                 std::max(horiz_dist_m, 0.0f)));
+          const float cmd_xy_norm = vel_cmd_enu.head<2>().norm();
+          if (cmd_xy_norm > brake_v_xy && cmd_xy_norm > 1e-3f) {
+            vel_cmd_enu.head<2>() *= (brake_v_xy / cmd_xy_norm);
+          }
+
+          const float abs_z = std::fabs(pos_err_enu.z());
+          const float brake_v_z =
+              std::min(kFinalApproachKp * abs_z,
+                       std::sqrt(2.0f * kFinalBrakeAccelZ * abs_z));
+          vel_cmd_enu.z() = std::clamp(vel_cmd_enu.z(), -brake_v_z, brake_v_z);
         }
 
-        // 2. 垂直速度：剩餘高度差 / 剩餘時間，確保三軸同步抵達
-        const float eff_vert_rem_s =
-            std::max(remaining_time_s, kMinVertTimeRemS);
-        float vel_z_enu = z_err_m / eff_vert_rem_s;
-        if (is_final_waypoint) {
-          const float final_z_limit = 1.5f * std::fabs(z_err_m);
-          vel_z_enu = std::clamp(vel_z_enu, -final_z_limit, final_z_limit);
+        // 物理速度限幅
+        const float horiz_cmd_speed = vel_cmd_enu.head<2>().norm();
+        if (horiz_cmd_speed > kPhysicalMaxHorizSpeed) {
+          vel_cmd_enu.head<2>() *= (kPhysicalMaxHorizSpeed / horiz_cmd_speed);
         }
-        vel_z_enu = std::clamp(vel_z_enu, -kPhysicalMaxVertSpeed,
-                               kPhysicalMaxVertSpeed);
+        vel_cmd_enu.z() = std::clamp(vel_cmd_enu.z(), -kPhysicalMaxVertSpeed,
+                                     kPhysicalMaxVertSpeed);
 
-        // 3. 機頭朝向 (Yaw 角速度 P 控制)
+        // 2. 機頭朝向 (Yaw 角速度 P 控制)
         float yaw_rate_rad_s = 0.0f;
-        if (wp.face_direction_of_travel && horiz_dist_m >= 0.1f) {
+        if (wp.face_direction_of_travel && horiz_dist_m >= 1.5f) {
           const float target_yaw_enu = std::atan2(horiz_vec.y(), horiz_vec.x());
           const float yaw_err = wrapPi(target_yaw_enu - cur_yaw_enu_rad_);
           yaw_rate_rad_s =
               std::clamp(kYawKp * yaw_err, -kMaxYawRateRadS, kMaxYawRateRadS);
         }
 
-        const Eigen::Vector3f vel_cmd_enu(vel_xy_enu.x(), vel_xy_enu.y(),
-                                          vel_z_enu);
         publishVelocityFluLocked(vel_cmd_enu, yaw_rate_rad_s, now);
 
-        // 4. 抵達判定
-        if (pos_err_enu.norm() < kPositionErrorThresholdM) {
+        // 3. 抵達判定：使用 [prev_rel_enu_, current_rel_enu]
+        // 線段到目標的最近距離
+        float min_dist_to_target = cur_dist_3d;
+        if (has_prev_rel_enu_) {
+          const Eigen::Vector3f step = current_rel_enu - prev_rel_enu_;
+          const float step_len_sq = step.squaredNorm();
+          if (step_len_sq > 1e-6f) {
+            const float t = std::clamp(
+                (wp.target_enu_m - prev_rel_enu_).dot(step) / step_len_sq, 0.0f,
+                1.0f);
+            const Eigen::Vector3f closest_pt = prev_rel_enu_ + t * step;
+            min_dist_to_target = std::min(
+                min_dist_to_target, (wp.target_enu_m - closest_pt).norm());
+          }
+        }
+        prev_rel_enu_ = current_rel_enu;
+        has_prev_rel_enu_ = true;
+
+        if (min_dist_to_target < kPositionErrorThresholdM) {
           auto rep = recordReportLocked(current_wp_idx_, wp.target_enu_m, now);
           telemetry_reports_.push_back(rep);
 
@@ -556,6 +606,9 @@ void ArdupilotController::onTimer() {
 void ArdupilotController::initCurrentSegmentLocked(const rclcpp::Time &now) {
   segment_start_pos_enu_ = getRelativePositionEnuLocked();
   segment_start_time_ = now;
+  has_prev_rel_enu_ = false;
+  entered_capture_sphere_ = false;
+  min_capture_dist_m_ = 1e9f;
 
   {
     std::lock_guard<std::mutex> lock(battery_mtx_);
@@ -580,15 +633,13 @@ void ArdupilotController::initCurrentSegmentLocked(const rclcpp::Time &now) {
 void ArdupilotController::publishVelocityFluLocked(
     const Eigen::Vector3f &vel_enu, float yaw_rate_rad_s,
     const rclcpp::Time &now) {
-  // 將大地座標 ENU 速度旋轉至機體座標 base_link (FLU: +X前, +Y左, +Z上)
-  const float cos_y = std::cos(cur_yaw_enu_rad_);
-  const float sin_y = std::sin(cur_yaw_enu_rad_);
-
+  // 直接以大地座標 ENU ("map") 送出，由 AP_DDS 轉為 NED，避免 base_link y
+  // 軸反號與航向延遲
   geometry_msgs::msg::TwistStamped msg;
   msg.header.stamp = now;
-  msg.header.frame_id = "base_link";
-  msg.twist.linear.x = vel_enu.x() * cos_y + vel_enu.y() * sin_y;
-  msg.twist.linear.y = -vel_enu.x() * sin_y + vel_enu.y() * cos_y;
+  msg.header.frame_id = "map";
+  msg.twist.linear.x = vel_enu.x();
+  msg.twist.linear.y = vel_enu.y();
   msg.twist.linear.z = vel_enu.z();
   msg.twist.angular.z = yaw_rate_rad_s;
   cmd_vel_pub_->publish(msg);
@@ -597,7 +648,7 @@ void ArdupilotController::publishVelocityFluLocked(
 void ArdupilotController::publishZeroVelocityLocked(const rclcpp::Time &now) {
   geometry_msgs::msg::TwistStamped msg;
   msg.header.stamp = now;
-  msg.header.frame_id = "base_link";
+  msg.header.frame_id = "map";
   cmd_vel_pub_->publish(msg);
 }
 
@@ -663,12 +714,12 @@ ArdupilotTelemetryReport ArdupilotController::recordReportLocked(
 
   if (telemetry_csv_.is_open()) {
     telemetry_csv_ << report.waypoint_index << ',' << std::fixed
-                   << std::setprecision(3) << report.target_position_enu_m.x()
-                   << ',' << report.target_position_enu_m.y() << ','
-                   << report.target_position_enu_m.z() << ','
-                   << report.actual_position_enu_m.x() << ','
+                   << std::setprecision(3) << report.target_position_enu_m.y()
+                   << ',' << report.target_position_enu_m.x() << ','
+                   << -report.target_position_enu_m.z() << ','
                    << report.actual_position_enu_m.y() << ','
-                   << report.actual_position_enu_m.z() << ','
+                   << report.actual_position_enu_m.x() << ','
+                   << -report.actual_position_enu_m.z() << ','
                    << report.position_error_enu_m.x() << ','
                    << report.position_error_enu_m.y() << ','
                    << report.position_error_enu_m.z() << ','
