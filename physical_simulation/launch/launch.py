@@ -67,7 +67,7 @@ def generate_launch_description():
     ap_dir = Path.home() / "ardupilot_docker"
     ap_src_dir = ap_dir / "ardupilot"
     ap_gz_plugin_dir = ap_dir / "ardupilot_gazebo" / "build"
-    ap_parm_file = ap_dir / "params" / "dds_udp.parm"
+    ap_parm_file = ap_dir / "params" / "H380.parm"
     ap_docker_image = "ardupilot-copter:4.7.3"
     ap_agent_image = "microros/micro-ros-agent:jazzy"
     ap_sitl_bin_in_container = "/ardupilot/build/sitl/bin/arducopter"
@@ -146,7 +146,7 @@ def generate_launch_description():
     spacing_m = 10.0
 
     # =========================================================================
-    # 6A. PX4 啟動分支（完整保留原本邏輯）
+    # 6A. PX4 啟動分支
     # =========================================================================
     if not is_ardupilot:
         xrce_agent_process = ExecuteProcess(
@@ -257,7 +257,7 @@ def generate_launch_description():
             # 6B.2 產生各機專屬覆寫參數檔（區隔 SYSID 與 DDS UDP Port）
             instance_parm = ap_runtime_dir / f"uav_{uid}.parm"
             instance_parm.write_text(
-                f"SYSID_THISMAV {uid}\nDDS_ENABLE 1\nDDS_UDP_PORT 2019\n",
+                f"MAV_SYSID {uid}\nDDS_ENABLE 1\nDDS_UDP_PORT 2019\n",
                 encoding="utf-8",
             )
 
@@ -268,8 +268,8 @@ def generate_launch_description():
                 f"{instance_parm}:/tmp/uav_{uid}.parm:ro",
             ]
             if ap_parm_file.exists():
-                volumes.append(f"{ap_parm_file}:/tmp/dds_udp.parm:ro")
-                defaults_arg = f"{base_parm},/tmp/dds_udp.parm,/tmp/uav_{uid}.parm"
+                volumes.append(f"{ap_parm_file}:/tmp/H380.parm:ro")
+                defaults_arg = f"{base_parm},/tmp/H380.parm,/tmp/uav_{uid}.parm"
             else:
                 defaults_arg = f"{base_parm},/tmp/uav_{uid}.parm"
 
@@ -344,15 +344,6 @@ def generate_launch_description():
                     {"flight_controller": fc_param_value},
                 ],
                 extra_arguments=[{"use_intra_process_comms": True}],
-                remappings=[
-                    ("/ap_1/pose/filtered", "/ap/pose/filtered"),
-                    ("/ap_1/twist/filtered", "/ap/twist/filtered"),
-                    ("/ap_1/cmd_vel", "/ap/cmd_vel"),
-                    ("/ap_1/prearm_check", "/ap/prearm_check"),
-                    ("/ap_1/mode_switch", "/ap/mode_switch"),
-                    ("/ap_1/arm_motors", "/ap/arm_motors"),
-                    ("/ap_1/experimental/takeoff", "/ap/experimental/takeoff"),
-                ],
             )
             composable_nodes.append(uav_node)
 

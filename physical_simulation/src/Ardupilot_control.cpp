@@ -685,32 +685,32 @@ ArdupilotTelemetryReport ArdupilotController::recordReportLocked(
     }
   }
 
-  RCLCPP_INFO(
-      node_.get_logger(),
-      "\n================ [UAV %u | 路徑點 #%zu 抵達遙測結算報告] "
-      "================\n"
-      "  指定目標位置 (ENU) : [%.3f, %.3f, %.3f] m\n"
-      "  實際抵達位置 (ENU) : [%.3f, %.3f, %.3f] m\n"
-      "  各軸位置誤差 (XYZ) : [%.3f, %.3f, %.3f] m (總歐氏誤差: %.3f m)\n"
-      "  抵達瞬間速度 (ENU) : [%.3f, %.3f, %.3f] m/s (合速度: %.3f m/s)\n"
-      "  期望抵達時間       : %.2f s (目標速度: %.2f m/s)\n"
-      "  實際飛行時間       : %.2f s (時間誤差: %+.2f s)\n"
-      "  航段電池統計       : 剩餘 %.1f%% | 平均 %.2f V, %.2f A | 本段耗 "
-      "%.1f mAh (累計 %.1f mAh)\n"
-      "========================================================================"
-      "==",
-      uav_id_, report.waypoint_index, report.target_position_enu_m.x(),
-      report.target_position_enu_m.y(), report.target_position_enu_m.z(),
-      report.actual_position_enu_m.x(), report.actual_position_enu_m.y(),
-      report.actual_position_enu_m.z(), report.position_error_enu_m.x(),
-      report.position_error_enu_m.y(), report.position_error_enu_m.z(),
-      report.position_error_norm_m, report.actual_velocity_enu_m_s.x(),
-      report.actual_velocity_enu_m_s.y(), report.actual_velocity_enu_m_s.z(),
-      report.actual_speed_norm_m_s, report.desired_duration_s,
-      report.configured_max_horiz_speed_m_s, report.actual_duration_s,
-      report.time_error_s, report.battery_remaining_pct,
-      report.battery_voltage_v, report.battery_current_a,
-      report.segment_discharged_mah, report.battery_discharged_mah);
+  // RCLCPP_INFO(
+  //     node_.get_logger(),
+  //     "\n================ [UAV %u | 路徑點 #%zu 抵達遙測結算報告] "
+  //     "================\n"
+  //     "  指定目標位置 (ENU) : [%.3f, %.3f, %.3f] m\n"
+  //     "  實際抵達位置 (ENU) : [%.3f, %.3f, %.3f] m\n"
+  //     "  各軸位置誤差 (XYZ) : [%.3f, %.3f, %.3f] m (總歐氏誤差: %.3f m)\n"
+  //     "  抵達瞬間速度 (ENU) : [%.3f, %.3f, %.3f] m/s (合速度: %.3f m/s)\n"
+  //     "  期望抵達時間       : %.2f s (目標速度: %.2f m/s)\n"
+  //     "  實際飛行時間       : %.2f s (時間誤差: %+.2f s)\n"
+  //     "  航段電池統計       : 剩餘 %.1f%% | 平均 %.2f V, %.2f A | 本段耗 "
+  //     "%.1f mAh (累計 %.1f mAh)\n"
+  //     "========================================================================"
+  //     "==",
+  //     uav_id_, report.waypoint_index, report.target_position_enu_m.x(),
+  //     report.target_position_enu_m.y(), report.target_position_enu_m.z(),
+  //     report.actual_position_enu_m.x(), report.actual_position_enu_m.y(),
+  //     report.actual_position_enu_m.z(), report.position_error_enu_m.x(),
+  //     report.position_error_enu_m.y(), report.position_error_enu_m.z(),
+  //     report.position_error_norm_m, report.actual_velocity_enu_m_s.x(),
+  //     report.actual_velocity_enu_m_s.y(), report.actual_velocity_enu_m_s.z(),
+  //     report.actual_speed_norm_m_s, report.desired_duration_s,
+  //     report.configured_max_horiz_speed_m_s, report.actual_duration_s,
+  //     report.time_error_s, report.battery_remaining_pct,
+  //     report.battery_voltage_v, report.battery_current_a,
+  //     report.segment_discharged_mah, report.battery_discharged_mah);
 
   if (telemetry_csv_.is_open()) {
     telemetry_csv_ << report.waypoint_index << ',' << std::fixed
