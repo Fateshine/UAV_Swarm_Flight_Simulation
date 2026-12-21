@@ -1,0 +1,18 @@
+# ~/ros2_ws/src/Gazebo_configuration/battery/6S_battery.yaml
+battery_name: linear_battery
+cells: 6
+
+# LinearBatteryPlugin 電氣參數（其餘控制與平滑參數沿用 4S 設定）
+voltage: 24.4
+open_circuit_voltage_constant_coef: 24.4
+open_circuit_voltage_linear_coef: -5.9
+initial_charge: 9.0
+capacity: 9.0
+resistance: 0.03
+smooth_current_tau: 0.5
+power_load: 0.0
+start_draining: true
+fix_issue_225: true
+
+# 電池重量
+mass: 1.07

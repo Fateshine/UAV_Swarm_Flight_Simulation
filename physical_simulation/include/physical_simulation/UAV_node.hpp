@@ -78,14 +78,15 @@ class UAVNode final : public rclcpp::Node {
   std::unique_ptr<MyGotoMode> _goto_mode;
   // 內部自訂義 PX4 class
   std::unique_ptr<MyGotoExecutor> _goto_executor;
+  // 確認有無傳遞ready訊息
+  std::atomic<bool> ready_sent_{false};
+  std::atomic<bool> last_preflight_pass_{false};
 
   // ===== ArduPilot 成員 =====
   // 是否使用 ArduPilot（由 config 檔 flight_controller 決定，預設 false=PX4）
   bool is_ardupilot_{false};
   // ArduPilot 多機命名空間前綴（多機為 "/ap_"，對應 /ap_1 ~ /ap_10）
   std::string ap_ns_prefix_{"/ap_"};
-  // ArduPilot 起飛高度（<= 0 時自動取第一個航點 Z 高度）
-  float ap_takeoff_alt_m_{0.0f};
   // 內部自訂義 ArduPilot class
   std::unique_ptr<ArdupilotController> ardupilot_controller_;
 
@@ -151,7 +152,7 @@ class UAVNode final : public rclcpp::Node {
    *
    * @param goal_handle 用於追蹤、控制和更新一個特定 Action Goal 的生命週期狀態
    */
-  void ExecuteFlight(const std::shared_ptr<FlightGoalHandle> goal_handle);
+  void ExecutePX4Flight(const std::shared_ptr<FlightGoalHandle> goal_handle);
 
   /**
    * @brief ArduPilot 實際目標執行函式

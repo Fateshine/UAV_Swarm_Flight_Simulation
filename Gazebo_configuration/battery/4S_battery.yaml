@@ -1,0 +1,18 @@
+# config/batteries/lipo_4s_4200mah.yaml
+battery_name: linear_battery
+cells: 4
+
+# LinearBatteryPlugin 電氣參數
+voltage: 16.8
+open_circuit_voltage_constant_coef: 16.8
+open_circuit_voltage_linear_coef: -2.86
+initial_charge: 4.2
+capacity: 4.2
+resistance: 0.03
+smooth_current_tau: 0.5
+power_load: 0.0
+start_draining: true
+fix_issue_225: true
+
+# 電池重量
+mass: 0.375

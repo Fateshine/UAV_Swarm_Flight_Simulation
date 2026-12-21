@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import launch.logging
@@ -18,6 +19,25 @@ from launch_ros.descriptions import ComposableNode
 from ros_gz_sim.actions import GzServer
 
 
+def render_sdf(xacro_path: Path, output_sdf: Path, battery_yaml: Path) -> None:
+    """同步執行 xacro，將電池 YAML 展開為純數值 model.sdf"""
+    if not xacro_path.exists():
+        raise FileNotFoundError(f"找不到 Xacro 模板檔: {xacro_path}")
+    if not battery_yaml.exists():
+        raise FileNotFoundError(f"找不到電池參數 YAML 檔: {battery_yaml}")
+
+    output_sdf.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "xacro",
+        str(xacro_path),
+        f"battery_config:={battery_yaml}",
+        "-o",
+        str(output_sdf),
+    ]
+    # 等到 xacro 完全寫完 model.sdf 並結束後才繼續啟動
+    subprocess.run(cmd, check=True)
+
+
 def generate_launch_description():
     # =========================================================================
     # 1. 取得套件路徑與讀取 Config.yaml
@@ -31,20 +51,17 @@ def generate_launch_description():
 
     UAV_count = int(config["UAV"]["UAV_count"])
     use_sim_time = bool(config["System"]["use_sim_time"])
-    flight_control = str(config["System"].get("flight_control", "PX4")).strip()
-    fc_lower = flight_control.lower()
+    fc_param_value = (
+        str(config["System"].get("flight_control", "Ardupilot")).strip().lower()
+    )
+    is_ardupilot = fc_param_value == "ardupilot"
 
-    if fc_lower == "ardupilot":
-        is_ardupilot = True
-        fc_param_value = "ardupilot"
-    elif fc_lower == "px4":
-        is_ardupilot = False
-        fc_param_value = "px4"
-    else:
-        raise ValueError(
-            f"Config.yaml 中的 System.flight_control='{flight_control}' 無效，"
-            "請設定為 'PX4' 或 'Ardupilot'。"
-        )
+    battery_upper = str(config["UAV"].get("battery", "4S")).strip().upper()
+    battery_files = {
+        "4S": "4S_battery.yaml",
+        "6S": "6S_battery.yaml",
+    }
+
     # =========================================================================
     # 2. 路徑設定
     # =========================================================================
@@ -55,14 +72,20 @@ def generate_launch_description():
     world_file = gz_custom_dir / "worlds" / "default_simplify.sdf"
     world_name = "default_simplify"
 
+    # 依 Config.yaml 動態選擇電池 YAML 路徑
+    battery_yaml = gz_custom_dir / "battery" / battery_files[battery_upper]
+
     # px4專屬路徑設定
     px4_dir = Path.home() / "PX4-Autopilot"
     px4_bin = px4_dir / "build" / "px4_sitl_default" / "bin" / "px4"
     px4_models_dir = gz_custom_dir / "PX4_models"
+    px4_model_xacro = px4_models_dir / "H380" / "model.sdf.xacro"
+    px4_model_sdf = px4_models_dir / "H380" / "model.sdf"
     px4_server_config = px4_dir / "Tools" / "simulation" / "gz" / "server.config"
 
     # ArduPilot 專用路徑與 Docker 映像設定
     ap_models_dir = gz_custom_dir / "ardupilot_models"
+    ap_model_xacro = ap_models_dir / "H380_ardupilot" / "model.sdf.xacro"
     ap_model_sdf = ap_models_dir / "H380_ardupilot" / "model.sdf"
     ap_dir = Path.home() / "ardupilot_docker"
     ap_src_dir = ap_dir / "ardupilot"
@@ -84,6 +107,14 @@ def generate_launch_description():
     custom_plugin_path = ":".join(plugin_paths)
 
     launch_actions = []
+
+    # =========================================================================
+    # 2.5 依飛控分支同步展開 Xacro -> model.sdf（在 Gazebo 與讀檔之前完成）
+    # =========================================================================
+    if is_ardupilot:
+        render_sdf(ap_model_xacro, ap_model_sdf, battery_yaml)
+    else:
+        render_sdf(px4_model_xacro, px4_model_sdf, battery_yaml)
 
     # =========================================================================
     # 3. 設定 Gazebo 資源與外掛環境變數（PX4 / ArduPilot 共用）
@@ -182,6 +213,7 @@ def generate_launch_description():
             px4_env["PX4_GZ_WORLD"] = world_name
             px4_env["PX4_GZ_MODEL_POSE"] = f"{spawn_x},{spawn_y},0.0,0.0,0.0,0.0"
             px4_env["PX4_UXRCE_DDS_NS"] = f"px4_{px4_instance_id}"
+            px4_env["PX4_PARAM_UXRCE_DDS_KEY"] = str(px4_instance_id)
 
             px4_env["PX4_PARAM_COM_RCL_EXCEPT"] = "4"
             px4_env["PX4_PARAM_NAV_DLL_ACT"] = "0"

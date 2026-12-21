@@ -25,7 +25,7 @@ void UAVNode::ParmInit() {
   UAV_ID_ = static_cast<uint16_t>(this->get_parameter("UAV_id").as_int());
 
   // ===== ArduPilot 新增參數（由 config 檔控制）=====
-  this->declare_parameter<std::string>("flight_controller", "px4");
+  this->declare_parameter<std::string>("flight_controller", "ardupilot");
   std::string fc = this->get_parameter("flight_controller").as_string();
   std::transform(fc.begin(), fc.end(), fc.begin(),
                  [](unsigned char c) { return std::tolower(c); });
@@ -104,10 +104,12 @@ void UAVNode::Ros2MsgInit() {
     status_sub_ = this->create_subscription<px4_msgs::msg::VehicleStatus>(
         Sub_name, rclcpp::SensorDataQoS(),
         [this](const px4_msgs::msg::VehicleStatus::SharedPtr msg) {
-          if (!status_sub_) return;
-
-          if (mode_registered_.load(std::memory_order_acquire) &&
+          // 當註冊成功且起飛檢查通過，且未發送過ready訊息時，發送ready訊息
+          if (!ready_sent_.load(std::memory_order_relaxed) &&
+              mode_registered_.load(std::memory_order_acquire) &&
               msg->pre_flight_checks_pass) {
+            ready_sent_.store(true, std::memory_order_release);
+            last_preflight_pass_.store(true, std::memory_order_release);
             std_msgs::msg::UInt16 ready_msg;
             ready_msg.data = static_cast<uint16_t>(UAV_ID_);
             ready_pub_->publish(ready_msg);
@@ -116,8 +118,6 @@ void UAVNode::Ros2MsgInit() {
                 this->get_logger(),
                 "[UAV %d] 起飛前檢查通過，已廣播就緒訊號至 /swarm/uav_ready",
                 UAV_ID_);
-
-            status_sub_.reset();  // 關閉Subscription
           }
         },
         PX4_sub_options);
@@ -130,7 +130,7 @@ void UAVNode::Ros2MsgInit() {
 }
 
 void UAVNode::initPX4Connection() {
-  // 1. 分段等待 FMU（總上限 60 秒；拆成每次 5 秒可讓 Ctrl+C 迅速中止）
+  // 1. 分段等待 FMU 確認 ROS 2 與飛控（FMU）的 DDS 連線已經暢通
   constexpr int kMaxWaitAttempts = 12;
   bool fmu_ready = false;
   for (size_t attempt = 1; attempt <= kMaxWaitAttempts && rclcpp::ok();
@@ -168,7 +168,7 @@ void UAVNode::initPX4Connection() {
   }
 
   if (!registered) {
-    RCLCPP_FATAL(this->get_logger(), "[UAV %d] 註冊 MyGotoExecutor 最終失敗！",
+    RCLCPP_FATAL(this->get_logger(), "[UAV %d] 註冊MyGotoExecutor最終失敗！",
                  UAV_ID_);
     return;
   }
@@ -185,6 +185,7 @@ void UAVNode::initPX4Connection() {
 }
 
 void UAVNode::initArdupilotConnection() {
+  // 當控制器內部確認 ArduPilot 通過起飛前檢查時發布ready訊息
   ardupilot_controller_->startConnectionMonitor([this]() {
     std_msgs::msg::UInt16 ready_msg;
     ready_msg.data = static_cast<uint16_t>(UAV_ID_);
@@ -209,10 +210,23 @@ rclcpp_action::GoalResponse UAVNode::HandleGoal(
     return rclcpp_action::GoalResponse::REJECT;
   }
 
-  if (is_ardupilot_ && !ardupilot_controller_->isReady()) {
-    RCLCPP_WARN(this->get_logger(),
-                "[UAV %d] ArduPilot 尚未通過起飛前檢查，拒絕任務", UAV_ID_);
-    return rclcpp_action::GoalResponse::REJECT;
+  if (is_ardupilot_) {
+    if (!ardupilot_controller_->isReady()) {
+      RCLCPP_WARN(this->get_logger(),
+                  "[UAV %d] ArduPilot 尚未通過起飛前檢查，拒絕任務", UAV_ID_);
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+  } else {
+    if (!mode_registered_.load(std::memory_order_acquire)) {
+      RCLCPP_WARN(this->get_logger(), "[UAV %d] PX4 模式尚未註冊完成，拒絕任務",
+                  UAV_ID_);
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    if (!last_preflight_pass_.load(std::memory_order_relaxed)) {
+      RCLCPP_WARN(this->get_logger(),
+                  "[UAV %d] PX4 尚未通過起飛前檢查，拒絕任務", UAV_ID_);
+      return rclcpp_action::GoalResponse::REJECT;
+    }
   }
 
   Trajectorys_UAV_flight_plan_ =
@@ -241,19 +255,23 @@ void UAVNode::HandleAccepted(
   // 開一條獨立的 Thread 來啟動 ExecuteFlight
   // 這條 Thread 存在的時間極短，只要 ExecuteFlight 執行完 (幾微秒)
   // 它就會自動消滅，使其盡快返回
-  std::thread{[this, goal_handle]() { ExecuteFlight(goal_handle); }}.detach();
+  if (is_ardupilot_)
+    ExecuteArdupilotFlight(goal_handle);
+  else
+    ExecutePX4Flight(goal_handle);
 }
 
-void UAVNode::ExecuteFlight(
+void UAVNode::ExecutePX4Flight(
     const std::shared_ptr<FlightGoalHandle> goal_handle) {
-  if (is_ardupilot_) {
-    ExecuteArdupilotFlight(goal_handle);
-    return;
-  }
-
   RCLCPP_INFO(this->get_logger(), "[UAV %d] 開始執行PX4飛行任務，總航點數: %d",
               UAV_ID_, Waypoint_num_);
 
+  if (_feedback_timer) {
+    _feedback_timer->cancel();
+  }
+  if (_start_timer) {
+    _start_timer->cancel();
+  }
   // 1. 取得內部 points 陣列的參考 (ROS 2 ENU 座標系)
   const std::vector<nav_msgs::msg::TrajectoryPoint> &Trajectory_points_plan =
       Trajectorys_UAV_flight_plan_->points;
@@ -443,20 +461,21 @@ void UAVNode::ExecuteFlight(
   // =========================================================================
   std::shared_ptr<rclcpp::Time> last_cmd_time =
       std::make_shared<rclcpp::Time>(0, 0, this->get_clock()->get_clock_type());
+  // 時間未到 start_time_ 前不動作
   _start_timer = this->create_timer(
       std::chrono::milliseconds(50), [this, last_cmd_time]() {
-        // 檢查 Executor 實例是否已取得控制權（進入 onActivate）
+        // 確認PX4 已正式接管飛行
         if (_goto_executor->isInCharge()) {
+          status_sub_.reset();
           _start_timer->cancel();
           return;
         }
         const rclcpp::Time now = this->now();
         if (now < start_time_) {
-          return;  // 尚未到共同起飛時間戳
+          return;
         }
-        // 到點後每 300ms 重發一次切模式指令，直到 isInCharge() 變 true
         if (last_cmd_time->nanoseconds() == 0 ||
-            (now - *last_cmd_time).seconds() >= 0.3) {
+            (now - *last_cmd_time).seconds() >= 1.0) {
           *last_cmd_time = now;
           PX4StartFlight();
         }
@@ -469,6 +488,13 @@ void UAVNode::ExecuteArdupilotFlight(
               "[UAV %d] 開始執行 ArduPilot 飛行任務，總航點數: %d", UAV_ID_,
               Waypoint_num_);
 
+  if (_feedback_timer) {
+    _feedback_timer->cancel();
+  }
+  if (_start_timer) {
+    _start_timer->cancel();
+  }
+
   const std::vector<nav_msgs::msg::TrajectoryPoint> &Trajectory_points_plan =
       Trajectorys_UAV_flight_plan_->points;
 
@@ -477,13 +503,6 @@ void UAVNode::ExecuteArdupilotFlight(
   UAV_result_status_->waypoint_time_difference.reserve(Waypoint_num_);
   UAV_result_status_->waypoint_distance_difference.reserve(Waypoint_num_);
   UAV_result_status_->trajectoryresult.points.resize(Waypoint_num_);
-
-  if (_feedback_timer) {
-    _feedback_timer->cancel();
-  }
-  if (_start_timer) {
-    _start_timer->cancel();
-  }
 
   // 1. 整理 ENU 航點清單
   auto ap_waypoints = std::make_shared<std::vector<ArdupilotWaypoint>>();
@@ -508,20 +527,12 @@ void UAVNode::ExecuteArdupilotFlight(
     ap_waypoints->push_back(wp);
   }
 
-  const float takeoff_alt =
-      (ap_takeoff_alt_m_ > 0.0f)
-          ? ap_takeoff_alt_m_
-          : std::max(ap_waypoints->front().target_enu_m.z(), 2.0f);
-
   // 2. 註冊完成回呼，寫回與 PX4 相同格式的 Result
   ardupilot_controller_->setOnCompletedCallback(
       [this, goal_handle](
           bool success, const std::vector<ArdupilotTelemetryReport> &reports) {
         if (_feedback_timer) {
           _feedback_timer->cancel();
-        }
-        if (_start_timer) {
-          _start_timer->cancel();
         }
 
         const size_t report_count =
@@ -593,12 +604,6 @@ void UAVNode::ExecuteArdupilotFlight(
       std::chrono::milliseconds(1000),
       [this, goal_handle]() {
         if (goal_handle->is_canceling()) {
-          if (_feedback_timer) {
-            _feedback_timer->cancel();
-          }
-          if (_start_timer) {
-            _start_timer->cancel();
-          }
           ardupilot_controller_->stopMission();
           goal_handle->canceled(UAV_result_status_);
           return;
@@ -626,6 +631,7 @@ void UAVNode::ExecuteArdupilotFlight(
       callback_group_MutuallyExclusive_);
 
   // 4. 等待共同起飛時間戳 start_time_ 後觸發 ArduPilot 任務
+  const float takeoff_alt = ap_waypoints->front().target_enu_m.z();
   _start_timer = this->create_timer(
       std::chrono::milliseconds(50),
       [this, ap_waypoints, takeoff_alt]() {
@@ -633,7 +639,9 @@ void UAVNode::ExecuteArdupilotFlight(
           return;
         }
         _start_timer->cancel();
+        // 判斷是否需要起飛
         const bool need_takeoff = !ardupilot_controller_->isAirborne();
+        // 交由控制器接手後續飛行流程
         ardupilot_controller_->startMission(*ap_waypoints, takeoff_alt,
                                             need_takeoff);
       },

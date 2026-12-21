@@ -1,4 +1,6 @@
 UAV:
-  UAV_count: 10  # 在這裡動態決定要開啟幾台無人機
+  UAV_count: 2  # 在這裡動態決定要開啟幾台無人機
+  battery: "6S"  # 選擇的電池 (4S or 6S)
 System:
-  use_sim_time: True # 是否使用Gazebo時鐘
+  use_sim_time: True  # 是否使用Gazebo時鐘
+  flight_control: "Ardupilot" # 選擇的飛控軟體 (PX4 or Ardupilot)
