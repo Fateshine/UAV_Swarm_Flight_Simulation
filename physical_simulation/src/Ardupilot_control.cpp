@@ -14,12 +14,9 @@ constexpr uint8_t kCopterModeGuided = 4;                    // ArduCopter 中 GU
 constexpr std::chrono::milliseconds kControlPeriod = 20ms;  // 主控制計時器週期 50 Hz 閉迴路速度更新
 
 // 物理速度上限（請同步對齊 ArduPilot WPNAV_SPEED / WPNAV_SPEED_UP, DN）
-constexpr float kPhysicalMaxHorizSpeed = 8.0f;  // 水平速度上限
-constexpr float kPhysicalMaxVertSpeed = 2.5f;   // 垂直速度上限
-
-// 剩餘時間下限保護（與 MyGotoMode 相同，避免除零暴衝或反向）
-// constexpr float kMinHorizTimeRemS = 0.25f;
-// constexpr float kMinVertTimeRemS = 0.40f;
+constexpr float kPhysicalMaxHorizSpeed = 8.0f;   // 水平速度上限
+constexpr float kPhysicalMaxVertUpSpeed = 2.5f;  // 垂直爬升速度上限 (m/s)
+constexpr float kPhysicalMaxVertDnSpeed = 1.5f;  // 垂直下降速度上限 (m/s)
 
 // 抵達判定與起飛門檻（請對齊 PX4_goto_mode.hpp 的 kPositionErrorThreshold）
 constexpr float kPositionErrorThresholdM = 1.5f;  // 航點抵達判定半徑，小於此值即視為通過該航點
@@ -104,7 +101,7 @@ ArdupilotController::ArdupilotController(rclcpp::Node &node, uint16_t uav_id, co
   timer_->cancel();
 
   // 需要寫出 CSV 遙測檔時可解除註解
-  // fileOpen();
+  fileOpen();
 
   RCLCPP_INFO(node_.get_logger(), "[UAV %u] ArdupilotController 初始化完成 (prefix: %s, 50Hz 速度閉迴路)", uav_id_,
               ap_prefix_.c_str());
@@ -510,7 +507,7 @@ void ArdupilotController::onTimer() {
         if (horiz_cmd_speed > kPhysicalMaxHorizSpeed) {
           vel_cmd_enu.head<2>() *= (kPhysicalMaxHorizSpeed / horiz_cmd_speed);
         }
-        vel_cmd_enu.z() = std::clamp(vel_cmd_enu.z(), -kPhysicalMaxVertSpeed, kPhysicalMaxVertSpeed);
+        vel_cmd_enu.z() = std::clamp(vel_cmd_enu.z(), -kPhysicalMaxVertDnSpeed, kPhysicalMaxVertUpSpeed);
 
         // 2. 機頭朝向 (Yaw 角速度 P 控制)
         float yaw_rate_rad_s = 0.0f;
@@ -587,7 +584,8 @@ void ArdupilotController::initCurrentSegmentLocked(const rclcpp::Time &now) {
   const float duration_s = std::max(wp.desired_duration_s, 0.2f);
 
   max_horiz_vel_nominal_m_s_ = std::clamp(horiz_dist_m / duration_s, 0.0f, kPhysicalMaxHorizSpeed);
-  max_vert_vel_nominal_m_s_ = std::clamp(vert_dist_m / duration_s, 0.0f, kPhysicalMaxVertSpeed);
+  const float max_vert_limit = (delta.z() >= 0.0f) ? kPhysicalMaxVertUpSpeed : kPhysicalMaxVertDnSpeed;
+  max_vert_vel_nominal_m_s_ = std::clamp(vert_dist_m / duration_s, 0.0f, max_vert_limit);
 }
 
 void ArdupilotController::publishVelocityMapLocked(const Eigen::Vector3f &vel_enu, float yaw_rate_rad_s,
@@ -639,27 +637,27 @@ ArdupilotTelemetryReport ArdupilotController::recordReportLocked(size_t wp_index
     }
   }
 
-  RCLCPP_INFO(node_.get_logger(),
-              "\n================ [UAV %u | 路徑點 #%zu 抵達遙測結算報告] "
-              "================\n"
-              "  指定目標位置 (ENU) : [%.3f, %.3f, %.3f] m\n"
-              "  實際抵達位置 (ENU) : [%.3f, %.3f, %.3f] m\n"
-              "  各軸位置誤差 (XYZ) : [%.3f, %.3f, %.3f] m (總歐氏誤差: %.3f m)\n"
-              "  抵達瞬間速度 (ENU) : [%.3f, %.3f, %.3f] m/s (合速度: %.3f m/s)\n"
-              "  期望抵達時間       : %.2f s (目標速度: %.2f m/s)\n"
-              "  實際飛行時間       : %.2f s (時間誤差: %+.2f s)\n"
-              "  航段電池統計       : 剩餘 %.1f%% | 平均 %.2f V, %.2f A | 本段耗 "
-              "%.1f mAh (累計 %.1f mAh)\n"
-              "========================================================================"
-              "==",
-              uav_id_, report.waypoint_index, report.target_position_enu_m.x(), report.target_position_enu_m.y(),
-              report.target_position_enu_m.z(), report.actual_position_enu_m.x(), report.actual_position_enu_m.y(),
-              report.actual_position_enu_m.z(), report.position_error_enu_m.x(), report.position_error_enu_m.y(),
-              report.position_error_enu_m.z(), report.position_error_norm_m, report.actual_velocity_enu_m_s.x(),
-              report.actual_velocity_enu_m_s.y(), report.actual_velocity_enu_m_s.z(), report.actual_speed_norm_m_s,
-              report.desired_duration_s, report.configured_max_horiz_speed_m_s, report.actual_duration_s,
-              report.time_error_s, report.battery_remaining_pct, report.battery_voltage_v, report.battery_current_a,
-              report.segment_discharged_mah, report.battery_discharged_mah);
+  // RCLCPP_INFO(node_.get_logger(),
+  //             "\n================ [UAV %u | 路徑點 #%zu 抵達遙測結算報告] "
+  //             "================\n"
+  //             "  指定目標位置 (ENU) : [%.3f, %.3f, %.3f] m\n"
+  //             "  實際抵達位置 (ENU) : [%.3f, %.3f, %.3f] m\n"
+  //             "  各軸位置誤差 (XYZ) : [%.3f, %.3f, %.3f] m (總歐氏誤差: %.3f m)\n"
+  //             "  抵達瞬間速度 (ENU) : [%.3f, %.3f, %.3f] m/s (合速度: %.3f m/s)\n"
+  //             "  期望抵達時間       : %.2f s (目標速度: %.2f m/s)\n"
+  //             "  實際飛行時間       : %.2f s (時間誤差: %+.2f s)\n"
+  //             "  航段電池統計       : 剩餘 %.1f%% | 平均 %.2f V, %.2f A | 本段耗 "
+  //             "%.1f mAh (累計 %.1f mAh)\n"
+  //             "========================================================================"
+  //             "==",
+  //             uav_id_, report.waypoint_index, report.target_position_enu_m.x(), report.target_position_enu_m.y(),
+  //             report.target_position_enu_m.z(), report.actual_position_enu_m.x(), report.actual_position_enu_m.y(),
+  //             report.actual_position_enu_m.z(), report.position_error_enu_m.x(), report.position_error_enu_m.y(),
+  //             report.position_error_enu_m.z(), report.position_error_norm_m, report.actual_velocity_enu_m_s.x(),
+  //             report.actual_velocity_enu_m_s.y(), report.actual_velocity_enu_m_s.z(), report.actual_speed_norm_m_s,
+  //             report.desired_duration_s, report.configured_max_horiz_speed_m_s, report.actual_duration_s,
+  //             report.time_error_s, report.battery_remaining_pct, report.battery_voltage_v, report.battery_current_a,
+  //             report.segment_discharged_mah, report.battery_discharged_mah);
 
   if (telemetry_csv_.is_open()) {
     telemetry_csv_ << report.waypoint_index << ',' << std::fixed << std::setprecision(3)

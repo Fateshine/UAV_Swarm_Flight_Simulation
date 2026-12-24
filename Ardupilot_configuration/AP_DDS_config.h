@@ -1,4 +1,4 @@
-//  這是移除不必要的 Ardupilot topic 後的設定檔，請用此檔案取代原有的 PX4 原始檔
+//  這是移除不必要的 Ardupilot topic 後的設定檔，請用此檔案取代原有的 Ardupilot 原始檔
 //  原始檔路徑: /ardupilot/libraries/AP_DDS/AP_DDS_config.h
 
 #pragma once
@@ -34,7 +34,7 @@
 #endif
 
 #ifndef AP_DDS_DELAY_IMU_TOPIC_MS
-#define AP_DDS_DELAY_IMU_TOPIC_MS 5
+#define AP_DDS_DELAY_IMU_TOPIC_MS 20
 #endif
 
 #ifndef AP_DDS_TIME_PUB_ENABLED
@@ -46,7 +46,7 @@
 #endif
 
 #ifndef AP_DDS_NAVSATFIX_PUB_ENABLED
-#define AP_DDS_NAVSATFIX_PUB_ENABLED 0
+#define AP_DDS_NAVSATFIX_PUB_ENABLED 1
 #endif
 
 #ifndef AP_DDS_STATIC_TF_PUB_ENABLED
@@ -129,7 +129,7 @@
 #define AP_DDS_DELAY_GOAL_TOPIC_MS 200
 #endif
 #ifndef AP_DDS_STATUS_PUB_ENABLED
-#define AP_DDS_STATUS_PUB_ENABLED 0
+#define AP_DDS_STATUS_PUB_ENABLED 1
 #endif
 
 #ifndef AP_DDS_JOY_SUB_ENABLED
@@ -169,16 +169,13 @@
 #endif
 
 // Whether to include Twist support
-#define AP_DDS_NEEDS_TWIST \
-  AP_DDS_VEL_CTRL_ENABLED || AP_DDS_LOCAL_VEL_PUB_ENABLED
+#define AP_DDS_NEEDS_TWIST AP_DDS_VEL_CTRL_ENABLED || AP_DDS_LOCAL_VEL_PUB_ENABLED
 
 // Whether to include Transform support
-#define AP_DDS_NEEDS_TRANSFORMS \
-  AP_DDS_DYNAMIC_TF_SUB_ENABLED || AP_DDS_STATIC_TF_PUB_ENABLED
+#define AP_DDS_NEEDS_TRANSFORMS AP_DDS_DYNAMIC_TF_SUB_ENABLED || AP_DDS_STATIC_TF_PUB_ENABLED
 
 // Whether DDS needs GPS
-#define AP_DDS_NEEDS_GPS \
-  AP_DDS_NAVSATFIX_PUB_ENABLED || AP_DDS_STATIC_TF_PUB_ENABLED
+#define AP_DDS_NEEDS_GPS AP_DDS_NAVSATFIX_PUB_ENABLED || AP_DDS_STATIC_TF_PUB_ENABLED
 
 #ifndef AP_DDS_DEFAULT_UDP_IP_ADDR
 #if CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS

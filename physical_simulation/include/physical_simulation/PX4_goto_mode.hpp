@@ -18,9 +18,8 @@ using namespace px4_ros2::literals;  // NOLINT
 
 // 定義單一路徑點輸入結構，供外部 Action Server 傳入
 struct WaypointTask {
-  Eigen::Vector3f
-      target_offset_ned_m;   // 相對於模式啟動點的 NED 偏移座標 [北, 東, 下] (m)
-  float desired_duration_s;  // 期望抵達此路徑點所花費的時間 (s)
+  Eigen::Vector3f target_offset_ned_m;  // 相對於模式啟動點的 NED 偏移座標 [北, 東, 下] (m)
+  float desired_duration_s;             // 期望抵達此路徑點所花費的時間 (s)
   bool face_direction_of_travel{true};  // 是否讓機頭自動朝向飛行方向
 };
 
@@ -33,16 +32,16 @@ struct WaypointTelemetryReport {
   float position_error_norm_m{0.f};                        // 總歐氏距離誤差
   Eigen::Vector3f actual_velocity_ned_m_s{0.f, 0.f, 0.f};  // 抵達瞬間速度向量
   float actual_speed_norm_m_s{0.f};                        // 抵達瞬間合速度
-  float actual_yaw_deg{0.f};                  // 抵達瞬間機頭朝向 (度)
-  float configured_max_horiz_speed_m_s{0.f};  // 換算出的水平限速
-  double desired_duration_s{0.0};             // 期望耗時
-  double actual_duration_s{0.0};              // 實際耗時
-  double time_error_s{0.0};                   // 時間誤差 (正值代表延遲)
-  float battery_remaining_pct = -1.0f;        // 剩餘電量 (%)，未收到或未知為 -1
-  float battery_voltage_v = 0.0f;             // 本航段平均電壓 (V)
-  float battery_current_a = -1.0f;            // 本航段平均電流 (A)
-  float battery_discharged_mah = 0.0f;        // 累計已耗電量 (mAh)
-  float segment_discharged_mah = 0.0f;        // 新增：本航段消耗電量 (mAh)
+  float actual_yaw_deg{0.f};                               // 抵達瞬間機頭朝向 (度)
+  float configured_max_horiz_speed_m_s{0.f};               // 換算出的水平限速
+  double desired_duration_s{0.0};                          // 期望耗時
+  double actual_duration_s{0.0};                           // 實際耗時
+  double time_error_s{0.0};                                // 時間誤差 (正值代表延遲)
+  float battery_remaining_pct = -1.0f;                     // 剩餘電量 (%)，未收到或未知為 -1
+  float battery_voltage_v = 0.0f;                          // 本航段平均電壓 (V)
+  float battery_current_a = -1.0f;                         // 本航段平均電流 (A)
+  float battery_discharged_mah = 0.0f;                     // 累計已耗電量 (mAh)
+  float segment_discharged_mah = 0.0f;                     // 新增：本航段消耗電量 (mAh)
 };
 
 /**
@@ -74,8 +73,7 @@ class MyGotoMode : public px4_ros2::ModeBase {
    *
    * @param dt_s 距離上一次呼叫 updateSetpoint 所經過的時間間隔
    */
-  void updateSetpoint(float dt_s)
-      override;  // 由 PX4 內部高頻 Timer 呼叫 (發送 Setpoint 邏輯寫在這)
+  void updateSetpoint(float dt_s) override;  // 由 PX4 內部高頻 Timer 呼叫 (發送 Setpoint 邏輯寫在這)
 
   // ================= 供 MyGotoExecutor (及外部 Component) 呼叫的 API
   // =================
@@ -114,10 +112,7 @@ class MyGotoMode : public px4_ros2::ModeBase {
   std::ofstream telemetry_csv_;
   uint16_t UAV_ID;
   // 狀態機：模式啟動後先穩定懸停，再開始執行路徑點
-  enum class State {
-    SettlingAtStart = 0,
-    ExecutingWaypoints
-  } _state{State::SettlingAtStart};
+  enum class State { SettlingAtStart = 0, ExecutingWaypoints } _state{State::SettlingAtStart};
 
   /**
    * @brief 初始化新航段並計算速度
@@ -152,8 +147,7 @@ class MyGotoMode : public px4_ros2::ModeBase {
    * @param target_position_m 目標位置
    * @return WaypointTelemetryReport 該航點telemony數據
    */
-  WaypointTelemetryReport recordAndPrintReport(
-      size_t wp_index, const Eigen::Vector3f &target_position_m);
+  WaypointTelemetryReport recordAndPrintReport(size_t wp_index, const Eigen::Vector3f &target_position_m);
 
   /**
    * @brief (測試用) 開啟要寫入的telemony數據檔案
@@ -200,11 +194,12 @@ class MyGotoMode : public px4_ros2::ModeBase {
   float _max_horizontal_velocity_m_s{3.0f};
   float _max_vertical_velocity_m_s{1.5f};
 
+  // 連續線段抵達判定用（紀錄上一控制週期 NED 位置）
+  Eigen::Vector3f _prev_pos_ned_m{Eigen::Vector3f::Zero()};
+  bool _has_prev_pos_ned{false};
+
   // 物理閾值與補償常數
-  static constexpr float kPositionErrorThreshold =
-      1.5f;  // 進入此半徑視為「抵達」 [m]
-  static constexpr float kHeadingErrorThreshold =
-      7.0_deg;  // 誤差為7deg以下即視為成功朝向
-  static constexpr float kRampCompensation =
-      1.20f;  // 補償起步加速與抵達前減速耗損的時間
+  static constexpr float kPositionErrorThreshold = 1.5f;    // 進入此半徑視為「抵達」 [m]
+  static constexpr float kHeadingErrorThreshold = 7.0_deg;  // 誤差為7deg以下即視為成功朝向
+  static constexpr float kRampCompensation = 1.20f;         // 補償起步加速與抵達前減速耗損的時間
 };

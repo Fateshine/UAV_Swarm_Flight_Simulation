@@ -4,6 +4,7 @@
 #
 # @type Quadrotor
 #
+# 請放在原始碼路徑 PX4-Autopilot/ROMFS/px4fmu_common/init.d-posix/airframes/4099_gz_H380
 
 . ${R}etc/init.d/rc.mc_defaults
 
@@ -63,7 +64,7 @@ param set-default MPC_Z_VEL_MAX_DN 1.5
 param set-default MPC_ACC_HOR 2.5
 param set-default MPC_ACC_HOR_MAX 6.0
 param set-default MPC_ACC_UP_MAX 2.5
-param set-default MPC_ACC_DOWN_MAX 2.5
+param set-default MPC_ACC_DOWN_MAX 1.0
 param set-default MPC_JERK_AUTO 1.0
 param set-default MPC_JERK_MAX 5.0
 param set-default MPC_YAWRAUTO_MAX 60.0
