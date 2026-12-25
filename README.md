@@ -1,4 +1,3 @@
-Markdown
 # UAV Swarm Flight Simulation and Verification System
 
 The current goal of this project is pre-flight simulation and verification for real UAV swarms, developed with **ROS 2 + PX4 / ArduPilot + Gazebo**.

@@ -60,8 +60,7 @@ class UAVNode final : public rclcpp::Node {
 
   // ===== PX4 成員 =====
   // 發送PX4指令topic
-  rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr
-      _vehicle_command_pub;
+  rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr _vehicle_command_pub;
   // 接收 PX4 是否就緒的 topic
   rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr status_sub_;
   // 用來在背景定時檢查是否到達起飛時間
@@ -82,9 +81,16 @@ class UAVNode final : public rclcpp::Node {
   std::atomic<bool> ready_sent_{false};
   std::atomic<bool> last_preflight_pass_{false};
 
-  // ===== ArduPilot 成員 =====
   // 是否使用 ArduPilot（由 config 檔 flight_controller 決定，預設 false=PX4）
   bool is_ardupilot_{false};
+  // 新增：航點切換與速度策略參數
+  std::string waypoint_mode_{"continuous"};  // "stop_and_go" or "continuous"
+  std::string flight_priority_{"speed"};     // "speed" or "time"
+  float fixed_speed_m_s_{6.0f};              // m/s (ROS 2 參數為 double，讀取後轉 float)
+  bool is_stop_and_go_{false};               // true: stop_and_go, false: continuous
+  bool allow_variable_speed_{false};         // true: time 優先（動態變速）, false: speed 優先（定速）
+
+  // ===== ArduPilot 成員 =====
   // ArduPilot 多機命名空間前綴（多機為 "/ap_"，對應 /ap_1 ~ /ap_10）
   std::string ap_ns_prefix_{"/ap_"};
   // 內部自訂義 ArduPilot class
@@ -127,9 +133,7 @@ class UAVNode final : public rclcpp::Node {
    * @param goal 目標
    * @return rclcpp_action::GoalResponse
    */
-  rclcpp_action::GoalResponse HandleGoal(
-      const rclcpp_action::GoalUUID &uuid,
-      FlightAction::Goal::ConstSharedPtr goal);
+  rclcpp_action::GoalResponse HandleGoal(const rclcpp_action::GoalUUID &uuid, FlightAction::Goal::ConstSharedPtr goal);
 
   /**
    * @brief 處理目標取消
@@ -137,8 +141,7 @@ class UAVNode final : public rclcpp::Node {
    * @param goal_handle 用於追蹤、控制和更新一個特定 Action Goal 的生命週期狀態
    * @return rclcpp_action::CancelResponse
    */
-  rclcpp_action::CancelResponse HandleCancel(
-      const std::shared_ptr<FlightGoalHandle> goal_handle);
+  rclcpp_action::CancelResponse HandleCancel(const std::shared_ptr<FlightGoalHandle> goal_handle);
 
   /**
    * @brief 確認目標後執行
@@ -159,8 +162,7 @@ class UAVNode final : public rclcpp::Node {
    *
    * @param goal_handle 用於追蹤、控制和更新一個特定 Action Goal 的生命週期狀態
    */
-  void ExecuteArdupilotFlight(
-      const std::shared_ptr<FlightGoalHandle> goal_handle);
+  void ExecuteArdupilotFlight(const std::shared_ptr<FlightGoalHandle> goal_handle);
 
   /**
    * @brief 下達 PX4 飛行指令

@@ -62,6 +62,13 @@ def generate_launch_description():
         "6S": "6S_battery.yaml",
     }
 
+    waypoint_mode = (
+        str(config["UAV"].get("waypoint_mode", "continuous")).strip().lower()
+    )
+    flight_priority = str(config["UAV"].get("flight_priority", "speed")).strip().lower()
+    # 強制轉 float，避免 YAML 誤寫成整數 6 時 ROS 2 將其識別為 INTEGER 導致 C++ 讀取型別錯誤
+    fixed_speed_m_s = float(config["UAV"].get("speed", 6.0))
+
     # =========================================================================
     # 2. 路徑設定
     # =========================================================================
@@ -246,6 +253,9 @@ def generate_launch_description():
                     {"UAV_id": px4_instance_id},
                     {"use_sim_time": use_sim_time},
                     {"flight_controller": fc_param_value},
+                    {"waypoint_mode": waypoint_mode},
+                    {"flight_priority": flight_priority},
+                    {"fixed_speed_m_s": fixed_speed_m_s},
                 ],
                 extra_arguments=[{"use_intra_process_comms": True}],
             )
@@ -374,6 +384,9 @@ def generate_launch_description():
                     {"UAV_id": uid},
                     {"use_sim_time": use_sim_time},
                     {"flight_controller": fc_param_value},
+                    {"waypoint_mode": waypoint_mode},
+                    {"flight_priority": flight_priority},
+                    {"fixed_speed_m_s": fixed_speed_m_s},
                 ],
                 extra_arguments=[{"use_intra_process_comms": True}],
             )

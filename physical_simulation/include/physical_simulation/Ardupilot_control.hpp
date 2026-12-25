@@ -9,14 +9,22 @@
 #include <string>
 #include <vector>
 
+#include "ardupilot_msgs/msg/global_position.hpp"
 #include "ardupilot_msgs/srv/arm_motors.hpp"
 #include "ardupilot_msgs/srv/mode_switch.hpp"
 #include "ardupilot_msgs/srv/takeoff.hpp"
+#include "geographic_msgs/msg/geo_pose_stamped.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/battery_state.hpp"
 #include "std_srvs/srv/trigger.hpp"
+
+// 控制介面模式列舉
+enum class ArdupilotControlMode {
+  CMD_VEL,       // 使用 <ap_prefix>/cmd_vel（支援固定速度或動態變速）
+  CMD_GPS_POSE,  // 使用 <ap_prefix>/cmd_gps_pose（原生 Go-To，每航點單次發布，航速由飛控參數決定）
+};
 
 struct ArdupilotWaypoint {
   Eigen::Vector3f target_enu_m{0.0f, 0.0f, 0.0f};  // 相對起飛點 Home 的 ENU (East, North, Up)
@@ -53,7 +61,7 @@ enum class ArdupilotState : uint8_t {
   TAKEOFF_CMD,       // 每 0.5s 呼叫 /experimental/takeoff，送出目標起飛高度 takeoff_alt_m_
   WAIT_TAKEOFF,      // 監控是否爬升到起飛位置附近
   FLYING_WAYPOINTS,  // 主任務階段，執行自訂義飛行計畫
-  COMPLETED,         // 所有航點順利抵達並已發布零速度懸停
+  COMPLETED,         // 所有航點順利抵達並懸停
   FAILED             // 啟動條件不符（空航點或無 Home）或起飛前置任一狀態超過 30s
 };
 
@@ -62,9 +70,13 @@ class ArdupilotController {
   using ReadyCallback = std::function<void()>;
   using CompletedCallback = std::function<void(bool success, const std::vector<ArdupilotTelemetryReport> &reports)>;
 
+  // fixed_speed_m_s 與 allow_variable_speed 僅於 CMD_VEL 模式生效；
+  // CMD_GPS_POSE 為原生 Go-To，每航點僅發布一次目標 GPS，航速由飛控參數控制
   explicit ArdupilotController(rclcpp::Node &node, uint16_t uav_id, const std::string &ap_prefix = "/ap",
                                rclcpp::CallbackGroup::SharedPtr cb_group = nullptr,
-                               const std::string &battery_topic = "");
+                               const std::string &battery_topic = "",
+                               ArdupilotControlMode control_mode = ArdupilotControlMode::CMD_VEL,
+                               float fixed_speed_m_s = 5.0f, bool allow_variable_speed = true);
   ~ArdupilotController();
 
   // 非阻塞啟動連線與 Pre-arm 監控；通過後鎖定 Home 並觸發 on_ready_cb
@@ -73,11 +85,11 @@ class ArdupilotController {
   // 設定任務完成或失敗的回呼（回傳逐點遙測報告）
   void setOnCompletedCallback(CompletedCallback on_completed_cb);
 
-  // 非阻塞啟動軌跡點任務（need_takeoff=false 時若已在空中可直接接管速度控制）
+  // 非阻塞啟動軌跡點任務（need_takeoff=false 時若已在空中可直接接管控制）
   void startMission(const std::vector<ArdupilotWaypoint> &waypoints, float takeoff_alt_m = 5.0f,
                     bool need_takeoff = true);
 
-  // 中止目前任務、發布零速度煞停並停止 Timer（供 Action Cancel 使用）
+  // 中止目前任務、煞停懸停並停止 Timer（供 Action Cancel 使用）
   void stopMission();
 
   // 供 UAVNode 的 1Hz Feedback Timer 讀取即時位置（相對 Home ENU）
@@ -99,11 +111,11 @@ class ArdupilotController {
   void twistCb(const geometry_msgs::msg::TwistStamped::SharedPtr msg);
   // 獲取當前電池資訊 與 px4 邏輯相同
   void batteryCb(const sensor_msgs::msg::BatteryState::SharedPtr msg);
-  // 核心 50 Hz 狀態機與閉迴路控制
+  // 核心 50 Hz 狀態機與控制迴路
   void onTimer();
   // 檢查是否能解鎖
   void sendPrearmCheck();
-  // 切換Ardupilot狀態
+  // 切換 ArduPilot 狀態
   void sendModeSwitch(uint8_t mode);
   // 要求馬達解鎖
   void sendArmMotors(bool arm);
@@ -111,19 +123,28 @@ class ArdupilotController {
   void sendTakeoff(float alt_m);
   // 切換自訂狀態
   void transitionToLocked(ArdupilotState next_state);
-  // 檢查 4 個 ArduPilot DDS Service Client 是否全都已在 DDS 網路上發現對應
-  // Server
+  // 檢查 4 個 ArduPilot DDS Service Client 是否全都已在 DDS 網路上發現對應 Server
   bool allServicesReadyLocked() const;
   Eigen::Vector3f getRelativePositionEnuLocked() const;
   // 航段初始化
   void initCurrentSegmentLocked(const rclcpp::Time &now);
-  // 發布線速度與角速度控制給Ardupilot
+  // 發布線速度與角速度控制給 ArduPilot
   void publishVelocityMapLocked(const Eigen::Vector3f &vel_enu, float yaw_rate_rad_s, const rclcpp::Time &now);
   // 讓飛控在 GUIDED 模式下煞停懸停
   void publishZeroVelocityLocked(const rclcpp::Time &now);
   // 遙測結算與 CSV 紀錄
   ArdupilotTelemetryReport recordReportLocked(size_t wp_index, const Eigen::Vector3f &target_enu,
                                               const rclcpp::Time &now);
+  // 獲取當前 GPS 位置 (CMD_GPS_POSE)
+  void geoposeCb(const geographic_msgs::msg::GeoPoseStamped::SharedPtr msg);
+  float computeFixedSpeedDurationLocked(const Eigen::Vector3f &seg_vec) const;
+  void stepCmdVelVariableLocked(const ArdupilotWaypoint &wp, const Eigen::Vector3f &current_rel_enu,
+                                bool is_final_waypoint, const rclcpp::Time &now);
+  void stepCmdVelFixedLocked(const ArdupilotWaypoint &wp, const Eigen::Vector3f &current_rel_enu,
+                             bool is_final_waypoint, const rclcpp::Time &now);
+  void publishGpsPoseEnuLocked(const Eigen::Vector3f &rel_enu, const rclcpp::Time &now);
+  void stopMotionLocked(const rclcpp::Time &now);
+
   void fileOpen();
 
   rclcpp::Node &node_;
@@ -137,10 +158,19 @@ class ArdupilotController {
   rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr battery_sub_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_vel_pub_;
 
+  // GPS 控制介面所需訂閱與發布者
+  rclcpp::Subscription<geographic_msgs::msg::GeoPoseStamped>::SharedPtr geopose_sub_;
+  rclcpp::Publisher<ardupilot_msgs::msg::GlobalPosition>::SharedPtr cmd_gps_pose_pub_;
+
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr prearm_client_;
   rclcpp::Client<ardupilot_msgs::srv::ModeSwitch>::SharedPtr mode_client_;
   rclcpp::Client<ardupilot_msgs::srv::ArmMotors>::SharedPtr arm_client_;
   rclcpp::Client<ardupilot_msgs::srv::Takeoff>::SharedPtr takeoff_client_;
+
+  // 控制模式與速度設定（fixed_speed_m_s_ / allow_variable_speed_ 僅用於 CMD_VEL）
+  ArdupilotControlMode control_mode_{ArdupilotControlMode::CMD_VEL};
+  float fixed_speed_m_s_{5.0f};
+  bool allow_variable_speed_{true};
 
   mutable std::mutex mtx_;
   ArdupilotState state_{ArdupilotState::DISCONNECTED};
@@ -173,6 +203,15 @@ class ArdupilotController {
   Eigen::Vector3f cur_pos_enu_{0.0f, 0.0f, 0.0f};
   Eigen::Vector3f cur_vel_enu_{0.0f, 0.0f, 0.0f};
   float cur_yaw_enu_rad_{0.0f};
+
+  // GPS 狀態與 Home 基準點（供 ENU <-> 經緯度轉換）
+  bool has_geopose_{false};
+  double cur_lat_deg_{0.0};
+  double cur_lon_deg_{0.0};
+  double cur_alt_amsl_m_{0.0};
+  double home_lat_deg_{0.0};
+  double home_lon_deg_{0.0};
+  double home_alt_amsl_m_{0.0};
 
   // 電池統計（獨立鎖，鎖定順序嚴格為 mtx_ -> battery_mtx_）
   mutable std::mutex battery_mtx_;

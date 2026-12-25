@@ -3,8 +3,7 @@
 #include <algorithm>
 #include <cctype>
 
-UAVNode::UAVNode(const rclcpp::NodeOptions &options)
-    : Node("UAVNode", options) {
+UAVNode::UAVNode(const rclcpp::NodeOptions &options) : Node("UAVNode", options) {
   ParmInit();
   MemoryInit();
   Ros2MsgInit();
@@ -15,8 +14,13 @@ UAVNode::UAVNode(const rclcpp::NodeOptions &options)
 }
 
 void UAVNode::ParmInit() {
-  rcl_interfaces::msg::ParameterDescriptor param_desc =
-      rcl_interfaces::msg::ParameterDescriptor{};
+  auto toLower = [](std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+  };
+
+  // --- UAV_id ---
+  rcl_interfaces::msg::ParameterDescriptor param_desc = rcl_interfaces::msg::ParameterDescriptor{};
   param_desc.description =
       "The UAV's unique identifier starts with 1 to match the flight control "
       "system.";
@@ -24,12 +28,70 @@ void UAVNode::ParmInit() {
   this->declare_parameter<int>("UAV_id", param_desc);
   UAV_ID_ = static_cast<uint16_t>(this->get_parameter("UAV_id").as_int());
 
-  // ===== ArduPilot 新增參數（由 config 檔控制）=====
-  this->declare_parameter<std::string>("flight_controller", "ardupilot");
-  std::string fc = this->get_parameter("flight_controller").as_string();
-  std::transform(fc.begin(), fc.end(), fc.begin(),
-                 [](unsigned char c) { return std::tolower(c); });
+  // --- flight_controller ---
+  rcl_interfaces::msg::ParameterDescriptor fc_desc{};
+  fc_desc.description = "Flight controller backend: \"ardupilot\" or \"px4\".";
+  fc_desc.read_only = true;
+  this->declare_parameter<std::string>("flight_controller", "ardupilot", fc_desc);
+  std::string fc = toLower(this->get_parameter("flight_controller").as_string());
+  if (fc != "ardupilot" && fc != "px4") {
+    RCLCPP_WARN(this->get_logger(), "[UAV %u] 未知的 flight_controller '%s'，已回退為 'ardupilot'", UAV_ID_,
+                fc.c_str());
+    fc = "ardupilot";
+  }
   is_ardupilot_ = (fc == "ardupilot");
+
+  // --- waypoint_mode ---
+  rcl_interfaces::msg::ParameterDescriptor wp_mode_desc{};
+  wp_mode_desc.description =
+      "Waypoint transition mode: \"stop_and_go\" (ArduPilot /cmd_gps_pose native Go-To) "
+      "or \"continuous\" (continuous velocity tracking).";
+  wp_mode_desc.read_only = true;
+  this->declare_parameter<std::string>("waypoint_mode", "continuous", wp_mode_desc);
+  waypoint_mode_ = toLower(this->get_parameter("waypoint_mode").as_string());
+  if (waypoint_mode_ != "stop_and_go" && waypoint_mode_ != "continuous") {
+    RCLCPP_WARN(this->get_logger(), "[UAV %u] 未知的 waypoint_mode '%s'，已回退為 'continuous'", UAV_ID_,
+                waypoint_mode_.c_str());
+    waypoint_mode_ = "continuous";
+  }
+  is_stop_and_go_ = (waypoint_mode_ == "stop_and_go");
+
+  // --- flight_priority ---
+  rcl_interfaces::msg::ParameterDescriptor priority_desc{};
+  priority_desc.description =
+      "Flight priority in continuous mode: \"speed\" (fixed speed) or \"time\" (variable speed).";
+  priority_desc.read_only = true;
+  this->declare_parameter<std::string>("flight_priority", "speed", priority_desc);
+  flight_priority_ = toLower(this->get_parameter("flight_priority").as_string());
+  if (flight_priority_ != "speed" && flight_priority_ != "time") {
+    RCLCPP_WARN(this->get_logger(), "[UAV %u] 未知的 flight_priority '%s'，已回退為 'speed'", UAV_ID_,
+                flight_priority_.c_str());
+    flight_priority_ = "speed";
+  }
+  allow_variable_speed_ = (flight_priority_ == "time");
+
+  // --- fixed_speed_m_s ---
+  rcl_interfaces::msg::ParameterDescriptor speed_desc{};
+  speed_desc.description = "Desired fixed flight speed in m/s (used when flight_priority is \"speed\").";
+  speed_desc.read_only = true;
+  this->declare_parameter<double>("fixed_speed_m_s", 6.0, speed_desc);
+  fixed_speed_m_s_ = static_cast<float>(this->get_parameter("fixed_speed_m_s").as_double());
+  if (!(fixed_speed_m_s_ > 0.0f)) {
+    RCLCPP_WARN(this->get_logger(), "[UAV %u] 無效的 fixed_speed_m_s (%.2f)，已回退為 6.00 m/s", UAV_ID_,
+                fixed_speed_m_s_);
+    fixed_speed_m_s_ = 6.0f;
+  }
+
+  if (is_ardupilot_ && is_stop_and_go_) {
+    RCLCPP_WARN(this->get_logger(),
+                "[UAV %u] waypoint_mode=stop_and_go 使用 /ap/cmd_gps_pose 原生 Go-To，"
+                "flight_priority (%s) 與 fixed_speed_m_s (%.2f) 不會套用至航速控制",
+                UAV_ID_, flight_priority_.c_str(), fixed_speed_m_s_);
+  }
+
+  RCLCPP_INFO(this->get_logger(),
+              "[UAV %u] 參數載入完成: fc=%s, waypoint_mode=%s, flight_priority=%s, fixed_speed=%.2f m/s", UAV_ID_,
+              is_ardupilot_ ? "ardupilot" : "px4", waypoint_mode_.c_str(), flight_priority_.c_str(), fixed_speed_m_s_);
 }
 
 void UAVNode::MemoryInit() {
@@ -45,32 +107,24 @@ void UAVNode::MemoryInit() {
 
 void UAVNode::Ros2MsgInit() {
   // 單機內部依序執行，保護單機飛控狀態機與任務切換免於競爭，省去內部鎖開銷。
-  callback_group_MutuallyExclusive_ = rclcpp::Node::create_callback_group(
-      rclcpp::CallbackGroupType::MutuallyExclusive);
+  callback_group_MutuallyExclusive_ = rclcpp::Node::create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
   std::string action_name = "/uav_" + std::to_string(UAV_ID_) + "/navigate";
   Action_servers_ = rclcpp_action::create_server<FlightAction>(
       this, action_name,
       // (1) handle_goal: 接收 uuid 和 goal_msg
-      [this](const rclcpp_action::GoalUUID &uuid,
-             std::shared_ptr<const FlightAction::Goal> goal)
-          -> rclcpp_action::GoalResponse {
-        return this->HandleGoal(uuid, goal);
-      },
+      [this](const rclcpp_action::GoalUUID &uuid, std::shared_ptr<const FlightAction::Goal> goal)
+          -> rclcpp_action::GoalResponse { return this->HandleGoal(uuid, goal); },
 
       // (2) handle_cancel: 接收 goal_handle
-      [this](
-          const std::shared_ptr<rclcpp_action::ServerGoalHandle<FlightAction>>
-              goal_handle) -> rclcpp_action::CancelResponse {
-        return this->HandleCancel(goal_handle);
-      },
+      [this](const std::shared_ptr<rclcpp_action::ServerGoalHandle<FlightAction>> goal_handle)
+          -> rclcpp_action::CancelResponse { return this->HandleCancel(goal_handle); },
 
       // (3) handle_accepted: 接收 goal_handle
-      [this](
-          const std::shared_ptr<rclcpp_action::ServerGoalHandle<FlightAction>>
-              goal_handle) -> void { this->HandleAccepted(goal_handle); },
-      rcl_action_server_get_default_options(),
-      callback_group_MutuallyExclusive_);
+      [this](const std::shared_ptr<rclcpp_action::ServerGoalHandle<FlightAction>> goal_handle) -> void {
+        this->HandleAccepted(goal_handle);
+      },
+      rcl_action_server_get_default_options(), callback_group_MutuallyExclusive_);
 
   // 建立傳送 ready 給 main control 的 publisher
   rclcpp::QoS ready_qos(1);
@@ -78,35 +132,27 @@ void UAVNode::Ros2MsgInit() {
   ready_qos.durability(rclcpp::DurabilityPolicy::TransientLocal);
   rclcpp::PublisherOptions ready_options;
   ready_options.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
-  ready_pub_ = this->create_publisher<std_msgs::msg::UInt16>(
-      "/swarm/uav_ready", ready_qos, ready_options);
+  ready_pub_ = this->create_publisher<std_msgs::msg::UInt16>("/swarm/uav_ready", ready_qos, ready_options);
 
   if (!is_ardupilot_) {
     //  建立 PX4 指令Publisher
     rclcpp::PublisherOptions PX4_pub_options;
-    PX4_pub_options.use_intra_process_comm =
-        rclcpp::IntraProcessSetting::Disable;
+    PX4_pub_options.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
 
-    std::string Publish_name =
-        "/px4_" + std::to_string(UAV_ID_) + "/fmu/in/vehicle_command";
-    _vehicle_command_pub =
-        this->create_publisher<px4_msgs::msg::VehicleCommand>(Publish_name, 10,
-                                                              PX4_pub_options);
+    std::string Publish_name = "/px4_" + std::to_string(UAV_ID_) + "/fmu/in/vehicle_command";
+    _vehicle_command_pub = this->create_publisher<px4_msgs::msg::VehicleCommand>(Publish_name, 10, PX4_pub_options);
 
     // 2. 監控 pre_flight_checks_pass，搭配 doRegister() 結果決定是否廣播就緒
     rclcpp::SubscriptionOptions PX4_sub_options;
     PX4_sub_options.callback_group = callback_group_MutuallyExclusive_;
-    PX4_sub_options.use_intra_process_comm =
-        rclcpp::IntraProcessSetting::Disable;
+    PX4_sub_options.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
 
-    std::string Sub_name =
-        "/px4_" + std::to_string(UAV_ID_) + "/fmu/out/vehicle_status_v4";
+    std::string Sub_name = "/px4_" + std::to_string(UAV_ID_) + "/fmu/out/vehicle_status_v4";
     status_sub_ = this->create_subscription<px4_msgs::msg::VehicleStatus>(
         Sub_name, rclcpp::SensorDataQoS(),
         [this](const px4_msgs::msg::VehicleStatus::SharedPtr msg) {
           // 當註冊成功且起飛檢查通過，且未發送過ready訊息時，發送ready訊息
-          if (!ready_sent_.load(std::memory_order_relaxed) &&
-              mode_registered_.load(std::memory_order_acquire) &&
+          if (!ready_sent_.load(std::memory_order_relaxed) && mode_registered_.load(std::memory_order_acquire) &&
               msg->pre_flight_checks_pass) {
             ready_sent_.store(true, std::memory_order_release);
             last_preflight_pass_.store(true, std::memory_order_release);
@@ -114,18 +160,20 @@ void UAVNode::Ros2MsgInit() {
             ready_msg.data = static_cast<uint16_t>(UAV_ID_);
             ready_pub_->publish(ready_msg);
 
-            RCLCPP_INFO(
-                this->get_logger(),
-                "[UAV %d] 起飛前檢查通過，已廣播就緒訊號至 /swarm/uav_ready",
-                UAV_ID_);
+            RCLCPP_INFO(this->get_logger(), "[UAV %d] 起飛前檢查通過，已廣播就緒訊號至 /swarm/uav_ready", UAV_ID_);
           }
         },
         PX4_sub_options);
   } else {
     // 建立 ArduPilot Controller (/ap_1 ~ /ap_10)
     const std::string ap_prefix = ap_ns_prefix_ + std::to_string(UAV_ID_);
+    const ArdupilotControlMode ap_control_mode =
+        is_stop_and_go_ ? ArdupilotControlMode::CMD_GPS_POSE : ArdupilotControlMode::CMD_VEL;
+
     ardupilot_controller_ = std::make_unique<ArdupilotController>(
-        *this, UAV_ID_, ap_prefix, callback_group_MutuallyExclusive_);
+        *this, UAV_ID_, ap_prefix, callback_group_MutuallyExclusive_,
+        "",  // battery_topic 留空，維持預設 /model/H380_<id>/battery/linear_battery/state
+        ap_control_mode, fixed_speed_m_s_, allow_variable_speed_);
   }
 }
 
@@ -133,43 +181,34 @@ void UAVNode::initPX4Connection() {
   // 1. 分段等待 FMU 確認 ROS 2 與飛控（FMU）的 DDS 連線已經暢通
   constexpr int kMaxWaitAttempts = 12;
   bool fmu_ready = false;
-  for (size_t attempt = 1; attempt <= kMaxWaitAttempts && rclcpp::ok();
-       ++attempt) {
-    if (px4_ros2::waitForFMU(*this, std::chrono::seconds(5),
-                             std::chrono::seconds(5), "")) {
+  for (size_t attempt = 1; attempt <= kMaxWaitAttempts && rclcpp::ok(); ++attempt) {
+    if (px4_ros2::waitForFMU(*this, std::chrono::seconds(5), std::chrono::seconds(5), "")) {
       fmu_ready = true;
       break;
     }
-    RCLCPP_WARN(this->get_logger(),
-                "[UAV %d] 等待 PX4 FMU 中 嘗試次數(%d/%d)...", UAV_ID_, attempt,
-                kMaxWaitAttempts);
+    RCLCPP_WARN(this->get_logger(), "[UAV %d] 等待 PX4 FMU 中 嘗試次數(%d/%d)...", UAV_ID_, attempt, kMaxWaitAttempts);
   }
 
   if (!fmu_ready) {
-    RCLCPP_FATAL(this->get_logger(), "[UAV %d] 等待 PX4 FMU 連線超時！",
-                 UAV_ID_);
+    RCLCPP_FATAL(this->get_logger(), "[UAV %d] 等待 PX4 FMU 連線超時！", UAV_ID_);
     return;
   }
 
   // 2. 向 PX4 註冊 Executor（多機高負載下加上重試）
   constexpr int kMaxRegAttempts = 5;
   bool registered = false;
-  for (size_t attempt = 1; attempt <= kMaxRegAttempts && rclcpp::ok();
-       ++attempt) {
+  for (size_t attempt = 1; attempt <= kMaxRegAttempts && rclcpp::ok(); ++attempt) {
     if (_goto_executor->doRegister()) {
       registered = true;
       break;
     }
-    RCLCPP_WARN(
-        this->get_logger(),
-        "[UAV %d] 註冊 MyGotoExecutor 失敗，即將重試，嘗試次數 (%d/%d)...",
-        UAV_ID_, attempt, kMaxRegAttempts);
+    RCLCPP_WARN(this->get_logger(), "[UAV %d] 註冊 MyGotoExecutor 失敗，即將重試，嘗試次數 (%d/%d)...", UAV_ID_,
+                attempt, kMaxRegAttempts);
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
   }
 
   if (!registered) {
-    RCLCPP_FATAL(this->get_logger(), "[UAV %d] 註冊MyGotoExecutor最終失敗！",
-                 UAV_ID_);
+    RCLCPP_FATAL(this->get_logger(), "[UAV %d] 註冊MyGotoExecutor最終失敗！", UAV_ID_);
     return;
   }
 
@@ -178,10 +217,8 @@ void UAVNode::initPX4Connection() {
   mode_id = _goto_executor->ownedMode().id();
   mode_registered_.store(true, std::memory_order_release);
 
-  RCLCPP_INFO(
-      this->get_logger(),
-      "[UAV %d] MyGotoExecutor 註冊成功 (mode_id=%d)，等待起飛前檢查通過...",
-      UAV_ID_, mode_id);
+  RCLCPP_INFO(this->get_logger(), "[UAV %d] MyGotoExecutor 註冊成功 (mode_id=%d)，等待起飛前檢查通過...", UAV_ID_,
+              mode_id);
 }
 
 void UAVNode::initArdupilotConnection() {
@@ -191,16 +228,12 @@ void UAVNode::initArdupilotConnection() {
     ready_msg.data = static_cast<uint16_t>(UAV_ID_);
     ready_pub_->publish(ready_msg);
 
-    RCLCPP_INFO(
-        this->get_logger(),
-        "[UAV %d] ArduPilot 起飛前檢查通過，已廣播就緒訊號至 /swarm/uav_ready",
-        UAV_ID_);
+    RCLCPP_INFO(this->get_logger(), "[UAV %d] ArduPilot 起飛前檢查通過，已廣播就緒訊號至 /swarm/uav_ready", UAV_ID_);
   });
 }
 
-rclcpp_action::GoalResponse UAVNode::HandleGoal(
-    const rclcpp_action::GoalUUID &uuid,
-    FlightAction::Goal::ConstSharedPtr goal) {
+rclcpp_action::GoalResponse UAVNode::HandleGoal(const rclcpp_action::GoalUUID &uuid,
+                                                FlightAction::Goal::ConstSharedPtr goal) {
   RCLCPP_INFO(this->get_logger(), "UAV %d Received goal request", UAV_ID_);
   (void)uuid;
 
@@ -212,26 +245,21 @@ rclcpp_action::GoalResponse UAVNode::HandleGoal(
 
   if (is_ardupilot_) {
     if (!ardupilot_controller_->isReady()) {
-      RCLCPP_WARN(this->get_logger(),
-                  "[UAV %d] ArduPilot 尚未通過起飛前檢查，拒絕任務", UAV_ID_);
+      RCLCPP_WARN(this->get_logger(), "[UAV %d] ArduPilot 尚未通過起飛前檢查，拒絕任務", UAV_ID_);
       return rclcpp_action::GoalResponse::REJECT;
     }
   } else {
     if (!mode_registered_.load(std::memory_order_acquire)) {
-      RCLCPP_WARN(this->get_logger(), "[UAV %d] PX4 模式尚未註冊完成，拒絕任務",
-                  UAV_ID_);
+      RCLCPP_WARN(this->get_logger(), "[UAV %d] PX4 模式尚未註冊完成，拒絕任務", UAV_ID_);
       return rclcpp_action::GoalResponse::REJECT;
     }
     if (!last_preflight_pass_.load(std::memory_order_relaxed)) {
-      RCLCPP_WARN(this->get_logger(),
-                  "[UAV %d] PX4 尚未通過起飛前檢查，拒絕任務", UAV_ID_);
+      RCLCPP_WARN(this->get_logger(), "[UAV %d] PX4 尚未通過起飛前檢查，拒絕任務", UAV_ID_);
       return rclcpp_action::GoalResponse::REJECT;
     }
   }
 
-  Trajectorys_UAV_flight_plan_ =
-      std::shared_ptr<const nav_msgs::msg::Trajectory>(goal,
-                                                       &(goal->trajectory));
+  Trajectorys_UAV_flight_plan_ = std::shared_ptr<const nav_msgs::msg::Trajectory>(goal, &(goal->trajectory));
   start_time_ = goal->start_time;
 
   Waypoint_num_ = Trajectorys_UAV_flight_plan_->points.size();
@@ -240,16 +268,14 @@ rclcpp_action::GoalResponse UAVNode::HandleGoal(
   return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
 }
 
-rclcpp_action::CancelResponse UAVNode::HandleCancel(
-    const std::shared_ptr<FlightGoalHandle> goal_handle) {
+rclcpp_action::CancelResponse UAVNode::HandleCancel(const std::shared_ptr<FlightGoalHandle> goal_handle) {
   RCLCPP_INFO(this->get_logger(), "[UAV %d] 收到取消任務請求", UAV_ID_);
   (void)goal_handle;
 
   return rclcpp_action::CancelResponse::ACCEPT;
 }
 
-void UAVNode::HandleAccepted(
-    const std::shared_ptr<FlightGoalHandle> goal_handle) {
+void UAVNode::HandleAccepted(const std::shared_ptr<FlightGoalHandle> goal_handle) {
   // 更新當前控制的 handle，用於 cancel 判斷
   Current_goal_handle_ = goal_handle;
   // 開一條獨立的 Thread 來啟動 ExecuteFlight
@@ -261,10 +287,8 @@ void UAVNode::HandleAccepted(
     ExecutePX4Flight(goal_handle);
 }
 
-void UAVNode::ExecutePX4Flight(
-    const std::shared_ptr<FlightGoalHandle> goal_handle) {
-  RCLCPP_INFO(this->get_logger(), "[UAV %d] 開始執行PX4飛行任務，總航點數: %d",
-              UAV_ID_, Waypoint_num_);
+void UAVNode::ExecutePX4Flight(const std::shared_ptr<FlightGoalHandle> goal_handle) {
+  RCLCPP_INFO(this->get_logger(), "[UAV %d] 開始執行PX4飛行任務，總航點數: %d", UAV_ID_, Waypoint_num_);
 
   if (_feedback_timer) {
     _feedback_timer->cancel();
@@ -273,8 +297,7 @@ void UAVNode::ExecutePX4Flight(
     _start_timer->cancel();
   }
   // 1. 取得內部 points 陣列的參考 (ROS 2 ENU 座標系)
-  const std::vector<nav_msgs::msg::TrajectoryPoint> &Trajectory_points_plan =
-      Trajectorys_UAV_flight_plan_->points;
+  const std::vector<nav_msgs::msg::TrajectoryPoint> &Trajectory_points_plan = Trajectorys_UAV_flight_plan_->points;
 
   // 清空上一回合的 Result 誤差紀錄並預留空間
   UAV_result_status_->waypoint_time_difference.clear();
@@ -299,10 +322,9 @@ void UAVNode::ExecutePX4Flight(
     WaypointTask task;
 
     // (a) 位置轉換：ROS 2 ENU (x:東, y:北, z:上) -> PX4 NED (x:北, y:東, z:下)
-    task.target_offset_ned_m = Eigen::Vector3f(
-        static_cast<float>(pt_enu.pose.position.y),  // North = ENU_Y
-        static_cast<float>(pt_enu.pose.position.x),  // East  = ENU_X
-        static_cast<float>(-pt_enu.pose.position.z)  // Down  = -ENU_Z
+    task.target_offset_ned_m = Eigen::Vector3f(static_cast<float>(pt_enu.pose.position.y),  // North = ENU_Y
+                                               static_cast<float>(pt_enu.pose.position.x),  // East  = ENU_X
+                                               static_cast<float>(-pt_enu.pose.position.z)  // Down  = -ENU_Z
     );
 
     // (b) 期望時間提取：由 header.stamp 轉換為秒數
@@ -310,15 +332,13 @@ void UAVNode::ExecutePX4Flight(
     // stamp_s； 若存的是「從 0 開始累加的相對時間戳」，可改用 (stamp_s -
     // prev_stamp_s)
     const double stamp_s =
-        static_cast<double>(pt_enu.header.stamp.sec) +
-        static_cast<double>(pt_enu.header.stamp.nanosec) * 1e-9;
+        static_cast<double>(pt_enu.header.stamp.sec) + static_cast<double>(pt_enu.header.stamp.nanosec) * 1e-9;
 
     // 此處以 header.stamp 直接代表該點期望花費時間為例 (並設 0.5
     // 秒最小防呆下限)
     task.desired_duration_s = static_cast<float>(std::max(stamp_s, 0.5));
     // 此處以 header.stamp 代表從 0 開始累加的相對時間戳」
-    task.desired_duration_s =
-        static_cast<float>(std::max(stamp_s - prev_stamp_s, 0.5));
+    task.desired_duration_s = static_cast<float>(std::max(stamp_s - prev_stamp_s, 0.5));
     prev_stamp_s = stamp_s;
 
     // (c) 預設讓機頭朝向飛行方向
@@ -334,8 +354,7 @@ void UAVNode::ExecutePX4Flight(
   // 4. 註冊 CompletedCallback：當 PX4 飛完所有航點或異常中斷時自動觸發
   // =========================================================================
   _goto_executor->setOnCompletedCallback(
-      [this, goal_handle](px4_ros2::Result px4_result,
-                          const std::vector<WaypointTelemetryReport> &reports) {
+      [this, goal_handle](px4_ros2::Result px4_result, const std::vector<WaypointTelemetryReport> &reports) {
         // (a) 停止 Feedback Timer
         if (_feedback_timer) {
           _feedback_timer->cancel();
@@ -343,20 +362,16 @@ void UAVNode::ExecutePX4Flight(
 
         // (b) 將每個航點抵達時的 PX4 遙測報告寫回 Trajectorys_UAV_result_ 與
         // UAV_result_status_
-        const size_t report_count =
-            std::min(reports.size(), static_cast<size_t>(Waypoint_num_));
+        const size_t report_count = std::min(reports.size(), static_cast<size_t>(Waypoint_num_));
         for (size_t i = 0; i < report_count; ++i) {
           const auto &rep = reports[i];
 
           // 將抵達瞬間的實際位置與速度由 PX4 (NED) 轉回 ROS 2 (ENU)
           // 存入結果陣列
           auto &res_pt = UAV_result_status_->trajectoryresult.points[i];
-          res_pt.pose.position.x =
-              rep.actual_position_ned_m.y();  // East  = NED_Y
-          res_pt.pose.position.y =
-              rep.actual_position_ned_m.x();  // North = NED_X
-          res_pt.pose.position.z =
-              -rep.actual_position_ned_m.z();  // Up    = -NED_Z
+          res_pt.pose.position.x = rep.actual_position_ned_m.y();   // East  = NED_Y
+          res_pt.pose.position.y = rep.actual_position_ned_m.x();   // North = NED_X
+          res_pt.pose.position.z = -rep.actual_position_ned_m.z();  // Up    = -NED_Z
 
           res_pt.velocity.linear.x = rep.actual_velocity_ned_m_s.y();
           res_pt.velocity.linear.y = rep.actual_velocity_ned_m_s.x();
@@ -364,53 +379,41 @@ void UAVNode::ExecutePX4Flight(
 
           // 寫入實際抵達花費時間至 header.stamp
           const int32_t sec = static_cast<int32_t>(rep.actual_duration_s);
-          const uint32_t nanosec =
-              static_cast<uint32_t>((rep.actual_duration_s - sec) * 1e9);
+          const uint32_t nanosec = static_cast<uint32_t>((rep.actual_duration_s - sec) * 1e9);
           res_pt.header.stamp.sec = sec;
           res_pt.header.stamp.nanosec = nanosec;
 
           // 記錄此航點的時間誤差 (秒) 與歐氏距離誤差 (公尺)
-          UAV_result_status_->waypoint_time_difference.push_back(
-              static_cast<float>(rep.time_error_s));
-          UAV_result_status_->waypoint_distance_difference.push_back(
-              rep.position_error_norm_m);
+          UAV_result_status_->waypoint_time_difference.push_back(static_cast<float>(rep.time_error_s));
+          UAV_result_status_->waypoint_distance_difference.push_back(rep.position_error_norm_m);
         }
 
         // 計算平均絕對時間和距離誤差
         const auto &time_diffs = UAV_result_status_->waypoint_time_difference;
-        const double sum = std::transform_reduce(
-            time_diffs.begin(), time_diffs.end(), 0.0, std::plus<>(),
-            [](double val) { return std::fabs(val); });
+        const double sum = std::transform_reduce(time_diffs.begin(), time_diffs.end(), 0.0, std::plus<>(),
+                                                 [](double val) { return std::fabs(val); });
         UAV_result_status_->waypoint_time_difference_all =
-            time_diffs.empty() ? 0.0
-                               : (sum / static_cast<double>(time_diffs.size()));
+            time_diffs.empty() ? 0.0 : (sum / static_cast<double>(time_diffs.size()));
 
-        const auto &dist_diffs =
-            UAV_result_status_->waypoint_distance_difference;
-        const double sum2 = std::transform_reduce(
-            dist_diffs.begin(), dist_diffs.end(), 0.0, std::plus<>(),
-            [](double val) { return std::fabs(val); });
+        const auto &dist_diffs = UAV_result_status_->waypoint_distance_difference;
+        const double sum2 = std::transform_reduce(dist_diffs.begin(), dist_diffs.end(), 0.0, std::plus<>(),
+                                                  [](double val) { return std::fabs(val); });
         UAV_result_status_->waypoint_distance_difference_all =
-            dist_diffs.empty()
-                ? 0.0
-                : (sum2 / static_cast<double>(dist_diffs.size()));
+            dist_diffs.empty() ? 0.0 : (sum2 / static_cast<double>(dist_diffs.size()));
 
         // (c) 檢查是否因 Client 取消而結束
         if (goal_handle->is_canceling()) {
-          RCLCPP_WARN(this->get_logger(),
-                      "[UAV %d] 飛行任務已取消，回傳目前累積結果", UAV_ID_);
+          RCLCPP_WARN(this->get_logger(), "[UAV %d] 飛行任務已取消，回傳目前累積結果", UAV_ID_);
           goal_handle->canceled(UAV_result_status_);
           return;
         }
 
         // (d) 判斷最終目標達成或失敗 (碰撞 / 斷線 / 拒絕切換)
         if (px4_result == px4_ros2::Result::Success) {
-          RCLCPP_INFO(this->get_logger(),
-                      "[UAV %d] 抵達最後目標！任務成功，寫回 Result", UAV_ID_);
+          RCLCPP_INFO(this->get_logger(), "[UAV %d] 抵達最後目標！任務成功，寫回 Result", UAV_ID_);
           goal_handle->succeed(UAV_result_status_);
         } else {
-          RCLCPP_ERROR(this->get_logger(),
-                       "[UAV %d] 飛行異常中斷 (%s)，回傳 Abort", UAV_ID_,
+          RCLCPP_ERROR(this->get_logger(), "[UAV %d] 飛行異常中斷 (%s)，回傳 Abort", UAV_ID_,
                        px4_ros2::resultToString(px4_result));
           goal_handle->abort(UAV_result_status_);
         }
@@ -419,42 +422,39 @@ void UAVNode::ExecutePX4Flight(
   // =========================================================================
   // 5. 啟動 非同步 Timer：定期檢查 Cancel 並發布即時遙測 Feedback
   // =========================================================================
-  _feedback_timer = this->create_timer(
-      std::chrono::milliseconds(1000),  // 1Hz (1000ms)
-      [this, goal_handle]() {
-        // (a) 檢查 Client 是否發送了取消請求
-        if (goal_handle->is_canceling()) {
-          if (_feedback_timer) {
-            _feedback_timer->cancel();
-          }
-          _goto_executor->onDeactivate(
-              px4_ros2::ModeExecutorBase::DeactivateReason::Other);
-          goal_handle->canceled(UAV_result_status_);
-          return;
-        }
+  _feedback_timer =
+      this->create_timer(std::chrono::milliseconds(1000),  // 1Hz (1000ms)
+                         [this, goal_handle]() {
+                           // (a) 檢查 Client 是否發送了取消請求
+                           if (goal_handle->is_canceling()) {
+                             if (_feedback_timer) {
+                               _feedback_timer->cancel();
+                             }
+                             _goto_executor->onDeactivate(px4_ros2::ModeExecutorBase::DeactivateReason::Other);
+                             goal_handle->canceled(UAV_result_status_);
+                             return;
+                           }
 
-        // (b) 從 PX4 Executor 讀取即時模擬器位置與速度 (NED)
-        const Eigen::Vector3f curr_pos_ned =
-            _goto_executor->getCurrentPositionNed();
-        const Eigen::Vector3f curr_vel_ned =
-            _goto_executor->getCurrentVelocityNed();
+                           // (b) 從 PX4 Executor 讀取即時模擬器位置與速度 (NED)
+                           const Eigen::Vector3f curr_pos_ned = _goto_executor->getCurrentPositionNed();
+                           const Eigen::Vector3f curr_vel_ned = _goto_executor->getCurrentVelocityNed();
 
-        // (c) 轉換為 ROS 2 ENU 座標並填入 UAV_feedback_->trajectorypoint
-        auto &fb_pt = UAV_feedback_->trajectorypoint;
-        fb_pt.header.stamp = this->get_clock()->now();
-        fb_pt.header.frame_id = "map";
+                           // (c) 轉換為 ROS 2 ENU 座標並填入 UAV_feedback_->trajectorypoint
+                           auto &fb_pt = UAV_feedback_->trajectorypoint;
+                           fb_pt.header.stamp = this->get_clock()->now();
+                           fb_pt.header.frame_id = "map";
 
-        fb_pt.pose.position.x = curr_pos_ned.y();   // East  = NED_Y
-        fb_pt.pose.position.y = curr_pos_ned.x();   // North = NED_X
-        fb_pt.pose.position.z = -curr_pos_ned.z();  // Up    = -NED_Z
+                           fb_pt.pose.position.x = curr_pos_ned.y();   // East  = NED_Y
+                           fb_pt.pose.position.y = curr_pos_ned.x();   // North = NED_X
+                           fb_pt.pose.position.z = -curr_pos_ned.z();  // Up    = -NED_Z
 
-        fb_pt.velocity.linear.x = curr_vel_ned.y();
-        fb_pt.velocity.linear.y = curr_vel_ned.x();
-        fb_pt.velocity.linear.z = -curr_vel_ned.z();
+                           fb_pt.velocity.linear.x = curr_vel_ned.y();
+                           fb_pt.velocity.linear.y = curr_vel_ned.x();
+                           fb_pt.velocity.linear.z = -curr_vel_ned.z();
 
-        // (d) 發布 Feedback 給 Action Client
-        goal_handle->publish_feedback(UAV_feedback_);
-      });
+                           // (d) 發布 Feedback 給 Action Client
+                           goal_handle->publish_feedback(UAV_feedback_);
+                         });
 
   // =========================================================================
   // 6. 啟動 PX4 Executor 狀態機 (非阻塞，立即返回並釋放 Thread)
@@ -462,31 +462,26 @@ void UAVNode::ExecutePX4Flight(
   std::shared_ptr<rclcpp::Time> last_cmd_time =
       std::make_shared<rclcpp::Time>(0, 0, this->get_clock()->get_clock_type());
   // 時間未到 start_time_ 前不動作
-  _start_timer = this->create_timer(
-      std::chrono::milliseconds(50), [this, last_cmd_time]() {
-        // 確認PX4 已正式接管飛行
-        if (_goto_executor->isInCharge()) {
-          status_sub_.reset();
-          _start_timer->cancel();
-          return;
-        }
-        const rclcpp::Time now = this->now();
-        if (now < start_time_) {
-          return;
-        }
-        if (last_cmd_time->nanoseconds() == 0 ||
-            (now - *last_cmd_time).seconds() >= 1.0) {
-          *last_cmd_time = now;
-          PX4StartFlight();
-        }
-      });
+  _start_timer = this->create_timer(std::chrono::milliseconds(50), [this, last_cmd_time]() {
+    // 確認PX4 已正式接管飛行
+    if (_goto_executor->isInCharge()) {
+      status_sub_.reset();
+      _start_timer->cancel();
+      return;
+    }
+    const rclcpp::Time now = this->now();
+    if (now < start_time_) {
+      return;
+    }
+    if (last_cmd_time->nanoseconds() == 0 || (now - *last_cmd_time).seconds() >= 1.0) {
+      *last_cmd_time = now;
+      PX4StartFlight();
+    }
+  });
 }
 
-void UAVNode::ExecuteArdupilotFlight(
-    const std::shared_ptr<FlightGoalHandle> goal_handle) {
-  RCLCPP_INFO(this->get_logger(),
-              "[UAV %d] 開始執行 ArduPilot 飛行任務，總航點數: %d", UAV_ID_,
-              Waypoint_num_);
+void UAVNode::ExecuteArdupilotFlight(const std::shared_ptr<FlightGoalHandle> goal_handle) {
+  RCLCPP_INFO(this->get_logger(), "[UAV %d] 開始執行 ArduPilot 飛行任務，總航點數: %d", UAV_ID_, Waypoint_num_);
 
   if (_feedback_timer) {
     _feedback_timer->cancel();
@@ -495,8 +490,7 @@ void UAVNode::ExecuteArdupilotFlight(
     _start_timer->cancel();
   }
 
-  const std::vector<nav_msgs::msg::TrajectoryPoint> &Trajectory_points_plan =
-      Trajectorys_UAV_flight_plan_->points;
+  const std::vector<nav_msgs::msg::TrajectoryPoint> &Trajectory_points_plan = Trajectorys_UAV_flight_plan_->points;
 
   UAV_result_status_->waypoint_time_difference.clear();
   UAV_result_status_->waypoint_distance_difference.clear();
@@ -513,15 +507,12 @@ void UAVNode::ExecuteArdupilotFlight(
     const nav_msgs::msg::TrajectoryPoint &pt_enu = Trajectory_points_plan[i];
     ArdupilotWaypoint wp;
     wp.target_enu_m =
-        Eigen::Vector3f(static_cast<float>(pt_enu.pose.position.x),
-                        static_cast<float>(pt_enu.pose.position.y),
+        Eigen::Vector3f(static_cast<float>(pt_enu.pose.position.x), static_cast<float>(pt_enu.pose.position.y),
                         static_cast<float>(pt_enu.pose.position.z));
 
     const double stamp_s =
-        static_cast<double>(pt_enu.header.stamp.sec) +
-        static_cast<double>(pt_enu.header.stamp.nanosec) * 1e-9;
-    wp.desired_duration_s =
-        static_cast<float>(std::max(stamp_s - prev_stamp_s, 0.5));
+        static_cast<double>(pt_enu.header.stamp.sec) + static_cast<double>(pt_enu.header.stamp.nanosec) * 1e-9;
+    wp.desired_duration_s = static_cast<float>(std::max(stamp_s - prev_stamp_s, 0.5));
     prev_stamp_s = stamp_s;
 
     ap_waypoints->push_back(wp);
@@ -529,14 +520,12 @@ void UAVNode::ExecuteArdupilotFlight(
 
   // 2. 註冊完成回呼，寫回與 PX4 相同格式的 Result
   ardupilot_controller_->setOnCompletedCallback(
-      [this, goal_handle](
-          bool success, const std::vector<ArdupilotTelemetryReport> &reports) {
+      [this, goal_handle](bool success, const std::vector<ArdupilotTelemetryReport> &reports) {
         if (_feedback_timer) {
           _feedback_timer->cancel();
         }
 
-        const size_t report_count =
-            std::min(reports.size(), static_cast<size_t>(Waypoint_num_));
+        const size_t report_count = std::min(reports.size(), static_cast<size_t>(Waypoint_num_));
         for (size_t i = 0; i < report_count; ++i) {
           const auto &rep = reports[i];
           auto &res_pt = UAV_result_status_->trajectoryresult.points[i];
@@ -550,51 +539,37 @@ void UAVNode::ExecuteArdupilotFlight(
           res_pt.velocity.linear.z = rep.actual_velocity_enu_m_s.z();
 
           const int32_t sec = static_cast<int32_t>(rep.actual_duration_s);
-          const uint32_t nanosec =
-              static_cast<uint32_t>((rep.actual_duration_s - sec) * 1e9);
+          const uint32_t nanosec = static_cast<uint32_t>((rep.actual_duration_s - sec) * 1e9);
           res_pt.header.stamp.sec = sec;
           res_pt.header.stamp.nanosec = nanosec;
 
-          UAV_result_status_->waypoint_time_difference.push_back(
-              static_cast<float>(rep.time_error_s));
-          UAV_result_status_->waypoint_distance_difference.push_back(
-              rep.position_error_norm_m);
+          UAV_result_status_->waypoint_time_difference.push_back(static_cast<float>(rep.time_error_s));
+          UAV_result_status_->waypoint_distance_difference.push_back(rep.position_error_norm_m);
         }
 
         const auto &time_diffs = UAV_result_status_->waypoint_time_difference;
-        const double sum = std::transform_reduce(
-            time_diffs.begin(), time_diffs.end(), 0.0, std::plus<>(),
-            [](double val) { return std::fabs(val); });
+        const double sum = std::transform_reduce(time_diffs.begin(), time_diffs.end(), 0.0, std::plus<>(),
+                                                 [](double val) { return std::fabs(val); });
         UAV_result_status_->waypoint_time_difference_all =
-            time_diffs.empty() ? 0.0
-                               : (sum / static_cast<double>(time_diffs.size()));
+            time_diffs.empty() ? 0.0 : (sum / static_cast<double>(time_diffs.size()));
 
-        const auto &dist_diffs =
-            UAV_result_status_->waypoint_distance_difference;
-        const double sum2 = std::transform_reduce(
-            dist_diffs.begin(), dist_diffs.end(), 0.0, std::plus<>(),
-            [](double val) { return std::fabs(val); });
+        const auto &dist_diffs = UAV_result_status_->waypoint_distance_difference;
+        const double sum2 = std::transform_reduce(dist_diffs.begin(), dist_diffs.end(), 0.0, std::plus<>(),
+                                                  [](double val) { return std::fabs(val); });
         UAV_result_status_->waypoint_distance_difference_all =
-            dist_diffs.empty()
-                ? 0.0
-                : (sum2 / static_cast<double>(dist_diffs.size()));
+            dist_diffs.empty() ? 0.0 : (sum2 / static_cast<double>(dist_diffs.size()));
 
         if (goal_handle->is_canceling()) {
-          RCLCPP_WARN(this->get_logger(),
-                      "[UAV %d] ArduPilot 任務已取消，回傳目前累積結果",
-                      UAV_ID_);
+          RCLCPP_WARN(this->get_logger(), "[UAV %d] ArduPilot 任務已取消，回傳目前累積結果", UAV_ID_);
           goal_handle->canceled(UAV_result_status_);
           return;
         }
 
         if (success) {
-          RCLCPP_INFO(this->get_logger(),
-                      "[UAV %d] ArduPilot 抵達最後目標！任務成功，寫回 Result",
-                      UAV_ID_);
+          RCLCPP_INFO(this->get_logger(), "[UAV %d] ArduPilot 抵達最後目標！任務成功，寫回 Result", UAV_ID_);
           goal_handle->succeed(UAV_result_status_);
         } else {
-          RCLCPP_ERROR(this->get_logger(),
-                       "[UAV %d] ArduPilot 飛行異常中斷，回傳 Abort", UAV_ID_);
+          RCLCPP_ERROR(this->get_logger(), "[UAV %d] ArduPilot 飛行異常中斷，回傳 Abort", UAV_ID_);
           goal_handle->abort(UAV_result_status_);
         }
       });
@@ -609,10 +584,8 @@ void UAVNode::ExecuteArdupilotFlight(
           return;
         }
 
-        const Eigen::Vector3f curr_pos_enu =
-            ardupilot_controller_->getCurrentPositionEnu();
-        const Eigen::Vector3f curr_vel_enu =
-            ardupilot_controller_->getCurrentVelocityEnu();
+        const Eigen::Vector3f curr_pos_enu = ardupilot_controller_->getCurrentPositionEnu();
+        const Eigen::Vector3f curr_vel_enu = ardupilot_controller_->getCurrentVelocityEnu();
 
         auto &fb_pt = UAV_feedback_->trajectorypoint;
         fb_pt.header.stamp = this->get_clock()->now();
@@ -642,17 +615,15 @@ void UAVNode::ExecuteArdupilotFlight(
         // 判斷是否需要起飛
         const bool need_takeoff = !ardupilot_controller_->isAirborne();
         // 交由控制器接手後續飛行流程
-        ardupilot_controller_->startMission(*ap_waypoints, takeoff_alt,
-                                            need_takeoff);
+        ardupilot_controller_->startMission(*ap_waypoints, takeoff_alt, need_takeoff);
       },
       callback_group_MutuallyExclusive_);
 }
 
 void UAVNode::PX4StartFlight() {
   px4_msgs::msg::VehicleCommand cmd{};
-  cmd.timestamp = 0;  // 使用Gazebo 模擬時間
-  cmd.command = px4_msgs::msg::VehicleCommand::
-      VEHICLE_CMD_SET_NAV_STATE;  // 用來直接切換 PX4 的內部狀態機
+  cmd.timestamp = 0;                                                       // 使用Gazebo 模擬時間
+  cmd.command = px4_msgs::msg::VehicleCommand::VEHICLE_CMD_SET_NAV_STATE;  // 用來直接切換 PX4 的內部狀態機
   cmd.param1 = static_cast<float>(mode_id);
   cmd.param2 = 0.0f;
   cmd.param3 = 0.0f;
@@ -661,14 +632,13 @@ void UAVNode::PX4StartFlight() {
   // 不符被忽略
   cmd.target_system = 0;     // Broadcast 模式，已用namespace將通訊通道分開
   cmd.target_component = 1;  // 指定目標組件 ID 1代表飛控主程式本身。
-  cmd.source_system = 1;  // 標示發送端（機載電腦或地面站）的系統與組件 ID，供
-                          // PX4 回傳執行結果（VehicleCommandAck）時辨識來源。
+  cmd.source_system = 1;     // 標示發送端（機載電腦或地面站）的系統與組件 ID，供
+                             // PX4 回傳執行結果（VehicleCommandAck）時辨識來源。
   cmd.source_component = 1;
   cmd.from_external = true;  // 指令來自飛控外部（ROS 2 node）
 
   _vehicle_command_pub->publish(cmd);
-  RCLCPP_INFO(this->get_logger(),
-              "已發送切模式指令，等待 PX4 進入 onActivate()...");
+  RCLCPP_INFO(this->get_logger(), "已發送切模式指令，等待 PX4 進入 onActivate()...");
 }
 
 RCLCPP_COMPONENTS_REGISTER_NODE(UAVNode)

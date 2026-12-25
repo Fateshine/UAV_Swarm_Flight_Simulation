@@ -21,6 +21,7 @@
   <depend>nav_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>sensor_msgs</depend>
+  <depend>geographic_msgs</depend>
   <depend>custom_interfaces</depend>
 
   <!-- 模擬器自定義介面依賴 -->

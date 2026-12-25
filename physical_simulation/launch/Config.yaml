@@ -1,6 +1,10 @@
 UAV:
-  UAV_count: 2  # 在這裡動態決定要開啟幾台無人機
-  battery: "6S"  # 選擇的電池 (4S or 6S)
+  UAV_count: 10              # 在這裡動態決定要開啟幾台無人機 (integer)
+  battery: "4S"              # 選擇的電池 (4S or 6S)
+  waypoint_mode: "continuous"  # 航點切換模式 (stop_and_go or continuous)
+  flight_priority: "Speed"   # 速度優先或時間優先 (Speed or Time)
+  speed: 6.0                 # 期望的固定速度 m/s (float)
+
 System:
-  use_sim_time: True  # 是否使用Gazebo時鐘
+  use_sim_time: True          # 是否使用 Gazebo 時鐘 (True or False)
   flight_control: "Ardupilot" # 選擇的飛控軟體 (PX4 or Ardupilot)
