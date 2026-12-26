@@ -3,10 +3,11 @@
 #include <Eigen/Core>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <px4_ros2/components/mode.hpp>
 #include <px4_ros2/control/setpoint_types/experimental/trajectory.hpp>
-// #include <px4_ros2/odometry/attitude.hpp>
+#include <px4_ros2/control/setpoint_types/multicopter/goto.hpp>
 #include <px4_ros2/odometry/local_position.hpp>
 #include <px4_ros2/utils/geometry.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -15,6 +16,12 @@
 #include <vector>
 
 using namespace px4_ros2::literals;  // NOLINT
+
+// 控制介面模式列舉（對齊 ArdupilotControlMode）
+enum class PX4ControlMode {
+  TRAJECTORY_SETPOINT,  // 使用 px4_ros2::TrajectorySetpointType（支援固定速度或動態變速）
+  GOTO_SETPOINT,        // 使用 px4_ros2::MulticopterGotoSetpointType（直接指定下一航點，航速由飛控決定）
+};
 
 // 定義單一路徑點輸入結構，供外部 Action Server 傳入
 struct WaypointTask {
@@ -53,7 +60,8 @@ class MyGotoMode : public px4_ros2::ModeBase {
  public:
   // 建構子強制接收外部 rclcpp::Node 參考，以建立與 PX4 溝通的底層
   // Publisher/Subscriber
-  explicit MyGotoMode(rclcpp::Node &node);
+  explicit MyGotoMode(rclcpp::Node &node, PX4ControlMode control_mode = PX4ControlMode::TRAJECTORY_SETPOINT,
+                      float fixed_speed_m_s = 5.0f, bool allow_variable_speed = true);
   ~MyGotoMode() override = default;
 
   /**
@@ -140,6 +148,16 @@ class MyGotoMode : public px4_ros2::ModeBase {
   //    */
   //   bool headingReached(float target_heading_rad) const;
 
+  // for goto mode
+  float computeFixedSpeedDuration(const Eigen::Vector3f &seg_vec) const;
+  void stepTrajectoryVariable(const WaypointTask &task, const Eigen::Vector3f &target_position_m,
+                              const Eigen::Vector3f &current_pos_m, bool is_final_waypoint, const rclcpp::Time &now);
+  void stepTrajectoryFixed(const WaypointTask &task, const Eigen::Vector3f &target_position_m,
+                           const Eigen::Vector3f &current_pos_m, bool is_final_waypoint);
+  void stepGotoSetpoint(const WaypointTask &task, const Eigen::Vector3f &target_position_m,
+                        const Eigen::Vector3f &current_pos_m);
+  void stopMotion(const Eigen::Vector3f &hold_pos_m);
+
   /**
    * @brief 填寫並報告當前航點telemony數據
    *
@@ -159,6 +177,8 @@ class MyGotoMode : public px4_ros2::ModeBase {
   //  =================
   // 用來發送「飛往特定全域座標 (Global Position)」的指令。
   std::shared_ptr<px4_ros2::TrajectorySetpointType> _trajectory_setpoint;
+  // 發送飛行指令 (for goto mode)
+  std::shared_ptr<px4_ros2::MulticopterGotoSetpointType> _goto_setpoint;
   // 用來讀取無人機當前的經緯度與高度。
   std::shared_ptr<px4_ros2::OdometryLocalPosition> _vehicle_local_position;
   rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr _battery_sub;
@@ -197,6 +217,11 @@ class MyGotoMode : public px4_ros2::ModeBase {
   // 連續線段抵達判定用（紀錄上一控制週期 NED 位置）
   Eigen::Vector3f _prev_pos_ned_m{Eigen::Vector3f::Zero()};
   bool _has_prev_pos_ned{false};
+
+  // 控制模式與速度設定（_fixed_speed_m_s / _allow_variable_speed 僅於 TRAJECTORY_SETPOINT 生效）
+  PX4ControlMode _control_mode{PX4ControlMode::TRAJECTORY_SETPOINT};
+  float _fixed_speed_m_s{5.0f};
+  bool _allow_variable_speed{true};
 
   // 物理閾值與補償常數
   static constexpr float kPositionErrorThreshold = 1.5f;    // 進入此半徑視為「抵達」 [m]

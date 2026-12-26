@@ -98,9 +98,13 @@ void UAVNode::MemoryInit() {
   UAV_feedback_ = std::make_shared<FlightAction::Feedback>();
   UAV_result_status_ = std::make_shared<FlightAction::Result>();
 
+  const PX4ControlMode px4_control_mode =
+      is_stop_and_go_ ? PX4ControlMode::GOTO_SETPOINT : PX4ControlMode::TRAJECTORY_SETPOINT;
+
   if (!is_ardupilot_) {
     // 建立 MyGotoMode (注入 *this) 與 MyGotoExecutor
-    _goto_mode = std::make_unique<MyGotoMode>(*this);
+    _goto_mode = std::make_unique<MyGotoMode>(*this, px4_control_mode, fixed_speed_m_s_, allow_variable_speed_);
+
     _goto_executor = std::make_unique<MyGotoExecutor>(*_goto_mode, true);
   }
 }
