@@ -10,7 +10,11 @@ using namespace std::chrono_literals;
 
 namespace {
 
-constexpr uint8_t kCopterModeGuided = 4;                    // ArduCopter 中 GUIDED 模式的數值代碼
+// ArduCopter 飛控模式數值代碼
+constexpr uint8_t kCopterModeGuided = 4;  // GUIDED 外部導引模式
+constexpr uint8_t kCopterModeRtl = 6;     // RTL 自動返航模式
+constexpr uint8_t kCopterModeLand = 9;    // LAND 原地降落模式
+
 constexpr std::chrono::milliseconds kControlPeriod = 20ms;  // 主控制計時器週期 50 Hz
 
 // 物理速度上限（請同步對齊 ArduPilot WPNAV_SPEED / WPNAV_SPEED_UP, DN）
@@ -19,10 +23,26 @@ constexpr float kPhysicalMaxVertUpSpeed = 2.5f;  // 垂直爬升速度上限 (m/
 constexpr float kPhysicalMaxVertDnSpeed = 1.5f;  // 垂直下降速度上限 (m/s)
 constexpr float kMinFixedSpeedMS = 0.2f;         // CMD_VEL 固定速度下限保護 (m/s)
 
-// 抵達判定與起飛門檻（請對齊 PX4_goto_mode.hpp 的 kPositionErrorThreshold）
-constexpr float kPositionErrorThresholdM = 1.5f;  // 航點抵達判定半徑，小於此值即視為通過該航點
+// 路徑點抵達判定半徑設定
+constexpr float kMinManualWaypointRadiusM = 0.1f;  // 自訂判定半徑下限保護 (m)
+constexpr float kAutoRadiusStopAndGoM = 0.40f;     // Auto: stop_and_go 固定緊湊半徑 (m)
+constexpr float kAutoRadiusFinalM = 0.40f;         // Auto: continuous 終點煞停半徑 (m)
+constexpr float kAutoRadiusContBaseM = 0.30f;      // Auto: continuous 中間點基礎誤差餘量 (m)
+constexpr float kAutoRadiusContVelGainS = 0.20f;   // Auto: continuous 中間點速度延遲餘量 (s)
+constexpr float kAutoRadiusContMinM = 0.45f;       // Auto: continuous 中間點下限 (m)
+constexpr float kAutoRadiusContMaxM = 2.50f;       // Auto: continuous 中間點上限 (m)
+
+// 起飛與著陸判定門檻
 constexpr float kTakeoffAltToleranceM = 0.5f;     // 起飛完成容許誤差：高度達到 takeoff_alt - 0.5m 即切換至航點飛行
 constexpr float kAirborneThresholdM = 1.0f;       // isAirborne() 判定門檻：相對 home 高度大於 1 公尺視為已在空中
+constexpr float kLandedAltThresholdM = 0.35f;     // 著陸判定高度上限：相對 Home 高度 <= 0.35 m
+constexpr float kLandedSpeedThresholdMS = 0.25f;  // 著陸判定合速度上限：合速度 <= 0.25 m/s
+constexpr double kLandedMinWaitSec = 1.0;         // 進入 WAIT_LANDED 後至少等待 1 s 才開始檢核著陸
+constexpr double kLandedConfirmSec = 1.5;         // 連續滿足著陸條件 1.5 s 視為著陸完成
+
+// 異常與低電量保護門檻
+constexpr float kLowBatteryFailsafePct = 20.0f;  // 低電量觸發保護門檻 (%)
+constexpr double kPoseTimeoutSec = 5.0;          // 飛行中 /pose/filtered 斷訊保護逾時 (s)
 
 // 軌跡追蹤與終點煞車參數（CMD_VEL 模式用）
 constexpr float kTrackKpXY = 2.0f;          // s^-1
@@ -39,6 +59,7 @@ constexpr float kFixedVelLookaheadMaxM = 4.0f;
 // Yaw 轉向 P 控制參數（用於 face_direction_of_travel）
 constexpr float kYawKp = 1.5f;
 constexpr float kMaxYawRateRadS = 1.5f;
+constexpr float kYawDeadbandM = 1.5f;
 
 // ENU <-> WGS84 經緯度轉換常數
 constexpr double kEarthRadiusM = 6378137.0;
@@ -46,10 +67,11 @@ constexpr double kDegToRad = M_PI / 180.0;
 constexpr double kRadToDeg = 180.0 / M_PI;
 
 // 狀態與 Service 超時保護
-constexpr double kReadyTimeoutSec = 60.0;   // 等待 ArduPilot SITL 姿態與 Pre-arm 通過的總超時上限
-constexpr double kStateTimeoutSec = 30.0;   // 切模式 / 解鎖 / 起飛各單一狀態的最大停留超時
-constexpr double kRequestRetrySec = 0.5;    // Service 被拒或失敗後的重試間隔
-constexpr double kRequestTimeoutSec = 5.0;  // 單次非同步 Service 請求沒有回應的逾時重試門檻
+constexpr double kReadyTimeoutSec = 60.0;     // 等待 ArduPilot SITL 姿態與 Pre-arm 通過的總超時上限
+constexpr double kStateTimeoutSec = 30.0;     // 切模式 / 解鎖 / 起飛各單一狀態的最大停留超時
+constexpr double kLandingTimeoutSec = 300.0;  // RTL / LAND 返航與降落最長等待上限
+constexpr double kRequestRetrySec = 0.5;      // Service 被拒或失敗後的重試間隔
+constexpr double kRequestTimeoutSec = 5.0;    // 單次非同步 Service 請求沒有回應的逾時重試門檻
 
 float wrapPi(float angle_rad) {
   while (angle_rad > static_cast<float>(M_PI)) {
@@ -60,22 +82,59 @@ float wrapPi(float angle_rad) {
   }
   return angle_rad;
 }
+
+const char *modeName(uint8_t mode) {
+  switch (mode) {
+    case kCopterModeGuided:
+      return "GUIDED";
+    case kCopterModeRtl:
+      return "RTL";
+    case kCopterModeLand:
+      return "LAND";
+    default:
+      return "UNKNOWN";
+  }
+}
+
+const char *postMissionActionName(ArdupilotPostMissionAction action) {
+  switch (action) {
+    case ArdupilotPostMissionAction::RTL:
+      return "RTL";
+    case ArdupilotPostMissionAction::LAND:
+      return "LAND";
+    case ArdupilotPostMissionAction::HOVER:
+      return "HOVER";
+    default:
+      return "UNKNOWN";
+  }
+}
+
 }  // namespace
 
 ArdupilotController::ArdupilotController(rclcpp::Node &node, uint16_t uav_id, const std::string &ap_prefix,
                                          rclcpp::CallbackGroup::SharedPtr cb_group, const std::string &battery_topic,
                                          ArdupilotControlMode control_mode, float fixed_speed_m_s,
-                                         bool allow_variable_speed)
+                                         bool allow_variable_speed, bool waypoint_radius_auto, float waypoint_radius_m,
+                                         bool enable_telemetry_csv, bool is_failsafe_rtl,
+                                         ArdupilotPostMissionAction post_mission_action)
     : node_(node),
       uav_id_(uav_id),
       ap_prefix_(ap_prefix),
       cb_group_(std::move(cb_group)),
-      state_enter_time_(0, 0, node.get_clock()->get_clock_type()),    // 初始化為模擬時間
-      last_request_time_(0, 0, node.get_clock()->get_clock_type()),   // 初始化為模擬時間
-      segment_start_time_(0, 0, node.get_clock()->get_clock_type()),  // 初始化為模擬時間
       control_mode_(control_mode),
       fixed_speed_m_s_(std::clamp(fixed_speed_m_s, kMinFixedSpeedMS, kPhysicalMaxHorizSpeed)),
-      allow_variable_speed_(control_mode == ArdupilotControlMode::CMD_VEL ? allow_variable_speed : false) {
+      allow_variable_speed_(control_mode == ArdupilotControlMode::CMD_VEL ? allow_variable_speed : false),
+      waypoint_radius_auto_(waypoint_radius_auto),
+      waypoint_radius_m_(std::isfinite(waypoint_radius_m) ? std::max(waypoint_radius_m, kMinManualWaypointRadiusM)
+                                                          : 1.5f),
+      enable_telemetry_csv_(enable_telemetry_csv),
+      is_failsafe_rtl_(is_failsafe_rtl),
+      post_mission_action_(post_mission_action),
+      state_enter_time_(0, 0, node.get_clock()->get_clock_type()),
+      last_request_time_(0, 0, node.get_clock()->get_clock_type()),
+      segment_start_time_(0, 0, node.get_clock()->get_clock_type()),
+      last_pose_time_(0, 0, node.get_clock()->get_clock_type()),
+      landed_detect_start_time_(0, 0, node.get_clock()->get_clock_type()) {
   if (!cb_group_) {
     cb_group_ = node_.create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   }
@@ -85,7 +144,7 @@ ArdupilotController::ArdupilotController(rclcpp::Node &node, uint16_t uav_id, co
   sub_opts.callback_group = cb_group_;
   sub_opts.use_intra_process_comm = rclcpp::IntraProcessSetting::Disable;
 
-  // 從 ArduPilot 獲得 ENU 位置（供抵達判定、起飛高度檢查與遙測紀錄）
+  // 從 ArduPilot 獲得 ENU 位置（供抵達判定、起飛／著陸高度檢查與遙測紀錄）
   pose_sub_ = node_.create_subscription<geometry_msgs::msg::PoseStamped>(
       ap_prefix_ + "/pose/filtered", rclcpp::SensorDataQoS(),
       [this](const geometry_msgs::msg::PoseStamped::SharedPtr msg) { this->poseCb(msg); }, sub_opts);
@@ -118,40 +177,38 @@ ArdupilotController::ArdupilotController(rclcpp::Node &node, uint16_t uav_id, co
   }
 
   const rclcpp::ServicesQoS srv_qos = rclcpp::ServicesQoS();
-  // 輪詢起飛前檢查是否通過
   prearm_client_ = node_.create_client<std_srvs::srv::Trigger>(ap_prefix_ + "/prearm_check", srv_qos, cb_group_);
-  // 請求切換模式
   mode_client_ = node_.create_client<ardupilot_msgs::srv::ModeSwitch>(ap_prefix_ + "/mode_switch", srv_qos, cb_group_);
-  // 馬達解鎖
   arm_client_ = node_.create_client<ardupilot_msgs::srv::ArmMotors>(ap_prefix_ + "/arm_motors", srv_qos, cb_group_);
-  // 下發起飛目標高度
   takeoff_client_ =
       node_.create_client<ardupilot_msgs::srv::Takeoff>(ap_prefix_ + "/experimental/takeoff", srv_qos, cb_group_);
 
-  // 建立 20 ms 的 timer_ 綁定 onTimer()
   timer_ = node_.create_timer(kControlPeriod, std::bind(&ArdupilotController::onTimer, this), cb_group_);
-  // 先暫停，等外部明確啟動監控或任務才開啟
   timer_->cancel();
 
-  // 需要寫出 CSV 遙測檔時可解除註解
-  fileOpen();
-
-  if (control_mode_ == ArdupilotControlMode::CMD_GPS_POSE) {
-    RCLCPP_INFO(node_.get_logger(),
-                "[UAV %u] ArdupilotController 初始化完成 (prefix: %s, 介面: /cmd_gps_pose 原生 "
-                "Go-To，每航點單次發布，航速由飛控參數決定)",
-                uav_id_, ap_prefix_.c_str());
-  } else {
-    RCLCPP_INFO(
-        node_.get_logger(),
-        "[UAV %u] ArdupilotController 初始化完成 (prefix: %s, 介面: /cmd_vel, 模式: %s, 固定速度設定: %.2f m/s)",
-        uav_id_, ap_prefix_.c_str(), allow_variable_speed_ ? "動態變速" : "固定速度", fixed_speed_m_s_);
+  // 依設定決定是否開啟 CSV 遙測檔
+  if (enable_telemetry_csv_) {
+    fileOpen();
   }
+
+  const char *ctrl_desc = (control_mode_ == ArdupilotControlMode::CMD_GPS_POSE)
+                              ? "/cmd_gps_pose 原生 Go-To"
+                              : (allow_variable_speed_ ? "/cmd_vel 動態變速" : "/cmd_vel 固定速度");
+  RCLCPP_INFO(node_.get_logger(),
+              "[UAV %u] ArdupilotController 初始化完成 (prefix=%s, 介面=%s, fixed_speed=%.2f m/s, "
+              "wp_radius=%s%.2f m, failsafe=%s, post_mission=%s, csv=%s)",
+              uav_id_, ap_prefix_.c_str(), ctrl_desc, fixed_speed_m_s_, waypoint_radius_auto_ ? "Auto(fallback " : "",
+              waypoint_radius_m_, is_failsafe_rtl_ ? "RTL" : "LAND", postMissionActionName(post_mission_action_),
+              enable_telemetry_csv_ ? "on" : "off");
 }
 
 ArdupilotController::~ArdupilotController() {
   if (timer_) {
     timer_->cancel();
+  }
+  if (telemetry_csv_.is_open()) {
+    telemetry_csv_.flush();
+    telemetry_csv_.close();
   }
 }
 
@@ -161,7 +218,6 @@ void ArdupilotController::startConnectionMonitor(ReadyCallback on_ready_cb) {
   is_ready_ = false;
   has_home_ = false;
   transitionToLocked(ArdupilotState::WAIT_READY);
-  // 啟動 50 Hz 狀態機開始輪詢連線
   timer_->reset();
   RCLCPP_INFO(node_.get_logger(), "[UAV %u] 開始等待 ArduPilot SITL 本地姿態與起飛前檢查...", uav_id_);
 }
@@ -186,13 +242,17 @@ void ArdupilotController::startMission(const std::vector<ArdupilotWaypoint> &way
       }
     }
 
-    // --------------重置任務狀態--------------------
+    // 重置任務狀態
     telemetry_reports_.clear();
     telemetry_reports_.reserve(waypoints_.size());
     takeoff_alt_m_ = takeoff_alt_m;
     need_takeoff_ = need_takeoff;
     current_wp_idx_ = 0;
     segment_initialized_ = false;
+    has_prev_rel_enu_ = false;
+    mission_failed_ = false;
+    failsafe_triggered_ = false;
+    has_landed_detect_start_ = false;
 
     if (waypoints_.empty()) {
       RCLCPP_WARN(node_.get_logger(), "[UAV %u] ArduPilot startMission 收到空航點清單", uav_id_);
@@ -231,10 +291,43 @@ void ArdupilotController::stopMission() {
   }
   pending_request_ = false;
   segment_initialized_ = false;
+  has_landed_detect_start_ = false;
   if (timer_) {
     timer_->cancel();
   }
   state_ = is_ready_ ? ArdupilotState::READY_IDLE : ArdupilotState::DISCONNECTED;
+}
+
+void ArdupilotController::triggerFailsafe(const std::string &reason) {
+  CompletedCallback fail_cb;
+  std::vector<ArdupilotTelemetryReport> reports_copy;
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (failsafe_triggered_ || state_ == ArdupilotState::SET_MODE_RTL || state_ == ArdupilotState::SET_MODE_LAND ||
+        state_ == ArdupilotState::WAIT_LANDED || state_ == ArdupilotState::COMPLETED ||
+        state_ == ArdupilotState::FAILED) {
+      return;
+    }
+
+    const rclcpp::Time now = node_.now();
+    if (isAirborneLocked() || state_ == ArdupilotState::WAIT_TAKEOFF || state_ == ArdupilotState::FLYING_WAYPOINTS) {
+      enterFailsafeLocked(reason, now);
+      timer_->reset();
+    } else {
+      RCLCPP_ERROR(node_.get_logger(), "[UAV %u] 地面觸發異常中止 (%s)，直接結束任務", uav_id_, reason.c_str());
+      mission_failed_ = true;
+      failsafe_triggered_ = true;
+      pending_request_ = false;
+      state_ = ArdupilotState::FAILED;
+      timer_->cancel();
+      fail_cb = on_completed_cb_;
+      reports_copy = telemetry_reports_;
+    }
+  }
+
+  if (fail_cb) {
+    fail_cb(false, reports_copy);
+  }
 }
 
 Eigen::Vector3f ArdupilotController::getCurrentPositionEnu() const {
@@ -263,7 +356,7 @@ bool ArdupilotController::isReady() const {
 
 bool ArdupilotController::isAirborne() const {
   std::lock_guard<std::mutex> lock(mtx_);
-  return has_home_ && (cur_pos_enu_.z() - home_pos_enu_.z()) > kAirborneThresholdM;
+  return isAirborneLocked();
 }
 
 void ArdupilotController::poseCb(const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
@@ -280,6 +373,7 @@ void ArdupilotController::poseCb(const geometry_msgs::msg::PoseStamped::SharedPt
   const double cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz);
   cur_yaw_enu_rad_ = static_cast<float>(std::atan2(siny_cosp, cosy_cosp));
 
+  last_pose_time_ = node_.now();
   has_pose_ = true;
 }
 
@@ -320,14 +414,17 @@ void ArdupilotController::batteryCb(const sensor_msgs::msg::BatteryState::Shared
   if (std::isfinite(msg->capacity) && msg->capacity > 0.0f && std::isfinite(msg->charge) && msg->charge >= 0.0f) {
     battery_remaining_pct_ = std::clamp((msg->charge / msg->capacity) * 100.0f, 0.0f, 100.0f);
     battery_discharged_mah_ = std::max(0.0f, (msg->capacity - msg->charge) * 1000.0f);
+    has_battery_state_ = true;
   } else if (std::isfinite(msg->percentage) && msg->percentage >= 0.0f) {
     battery_remaining_pct_ = (msg->percentage <= 1.0f) ? (msg->percentage * 100.0f) : msg->percentage;
+    has_battery_state_ = true;
   }
 }
 
 void ArdupilotController::transitionToLocked(ArdupilotState next_state) {
   state_ = next_state;
   pending_request_ = false;
+  has_landed_detect_start_ = false;
   state_enter_time_ = node_.now();
   last_request_time_ = rclcpp::Time(0, 0, node_.get_clock()->get_clock_type());
 }
@@ -337,11 +434,53 @@ bool ArdupilotController::allServicesReadyLocked() const {
          takeoff_client_->service_is_ready();
 }
 
+bool ArdupilotController::isAirborneLocked() const {
+  return has_home_ && (cur_pos_enu_.z() - home_pos_enu_.z()) > kAirborneThresholdM;
+}
+
 Eigen::Vector3f ArdupilotController::getRelativePositionEnuLocked() const {
   if (!has_home_) {
     return Eigen::Vector3f::Zero();
   }
   return cur_pos_enu_ - home_pos_enu_;
+}
+
+float ArdupilotController::computeWaypointRadiusLocked(bool is_final_waypoint) const {
+  if (!waypoint_radius_auto_) {
+    return waypoint_radius_m_;
+  }
+
+  // stop_and_go（每點煞車）與 continuous 終點（套用煞車包絡線）皆採用緊湊固定半徑
+  if (control_mode_ == ArdupilotControlMode::CMD_GPS_POSE || is_final_waypoint) {
+    return (control_mode_ == ArdupilotControlMode::CMD_GPS_POSE) ? kAutoRadiusStopAndGoM : kAutoRadiusFinalM;
+  }
+
+  // continuous 中間航點：依實際速度與航段標稱 3D 速度較大者線性給出過點餘量
+  const float nominal_3d_speed = std::hypot(max_horiz_vel_nominal_m_s_, max_vert_vel_nominal_m_s_);
+  const float ref_speed_m_s = std::max(cur_vel_enu_.norm(), nominal_3d_speed);
+  return std::clamp(kAutoRadiusContBaseM + kAutoRadiusContVelGainS * ref_speed_m_s, kAutoRadiusContMinM,
+                    kAutoRadiusContMaxM);
+}
+
+bool ArdupilotController::isLowBatteryLocked(float &remaining_pct_out) const {
+  std::lock_guard<std::mutex> lock(battery_mtx_);
+  remaining_pct_out = battery_remaining_pct_;
+  return has_battery_state_ && (battery_remaining_pct_ <= kLowBatteryFailsafePct);
+}
+
+void ArdupilotController::enterFailsafeLocked(const std::string &reason, const rclcpp::Time &now) {
+  failsafe_triggered_ = true;
+  mission_failed_ = true;
+  segment_initialized_ = false;
+
+  if (state_ == ArdupilotState::FLYING_WAYPOINTS) {
+    stopMotionLocked(now);
+  }
+
+  const ArdupilotState next_state = is_failsafe_rtl_ ? ArdupilotState::SET_MODE_RTL : ArdupilotState::SET_MODE_LAND;
+  RCLCPP_ERROR(node_.get_logger(), "[UAV %u] 觸發異常／低電量保護 (%s)，執行 %s 策略", uav_id_, reason.c_str(),
+               is_failsafe_rtl_ ? "RTL (自動返航)" : "LAND (原地降落)");
+  transitionToLocked(next_state);
 }
 
 float ArdupilotController::computeFixedSpeedDurationLocked(const Eigen::Vector3f &seg_vec) const {
@@ -368,11 +507,12 @@ void ArdupilotController::onTimer() {
       state_enter_time_ = now;
     }
 
-    std::function<void(const char *)> failMission = [&](const char *reason) {
+    auto abortMissionNow = [&](const char *reason) {
       RCLCPP_ERROR(node_.get_logger(), "[UAV %u] ArduPilot 任務失敗: %s", uav_id_, reason);
       if (state_ == ArdupilotState::FLYING_WAYPOINTS) {
         stopMotionLocked(now);
       }
+      mission_failed_ = true;
       state_ = ArdupilotState::FAILED;
       pending_request_ = false;
       timer_->cancel();
@@ -381,6 +521,7 @@ void ArdupilotController::onTimer() {
       completed_ok = false;
     };
 
+    // 1. 連線初始化超時保護
     if (state_ == ArdupilotState::WAIT_READY && state_enter_time_.nanoseconds() > 0 &&
         (now - state_enter_time_).seconds() > kReadyTimeoutSec) {
       RCLCPP_FATAL(node_.get_logger(), "[UAV %u] 等待 ArduPilot SITL 就緒超時 (%.0fs)！", uav_id_, kReadyTimeoutSec);
@@ -390,13 +531,32 @@ void ArdupilotController::onTimer() {
       return;
     }
 
+    // 2. 起飛前置與切換 RTL/LAND 模式超時保護
     if (state_ == ArdupilotState::SET_MODE_GUIDED || state_ == ArdupilotState::ARMING ||
-        state_ == ArdupilotState::TAKEOFF_CMD || state_ == ArdupilotState::WAIT_TAKEOFF) {
+        state_ == ArdupilotState::TAKEOFF_CMD || state_ == ArdupilotState::WAIT_TAKEOFF ||
+        state_ == ArdupilotState::SET_MODE_RTL || state_ == ArdupilotState::SET_MODE_LAND) {
       if (state_enter_time_.nanoseconds() > 0 && (now - state_enter_time_).seconds() > kStateTimeoutSec) {
-        failMission("飛控狀態切換或起飛超時");
+        if (state_ == ArdupilotState::WAIT_TAKEOFF && isAirborneLocked() && !failsafe_triggered_) {
+          enterFailsafeLocked("起飛爬升超時（無人機已在空中）", now);
+        } else {
+          abortMissionNow("飛控狀態切換或起飛超時");
+        }
       }
     }
 
+    // 3. 飛行期間異常與低電量監控（僅於 WAIT_TAKEOFF / FLYING_WAYPOINTS 檢核）
+    if (!failsafe_triggered_ &&
+        (state_ == ArdupilotState::WAIT_TAKEOFF || state_ == ArdupilotState::FLYING_WAYPOINTS)) {
+      float remaining_pct = 100.0f;
+      if (isLowBatteryLocked(remaining_pct)) {
+        enterFailsafeLocked("電量低於門檻 (" + std::to_string(static_cast<int>(remaining_pct)) + "%)", now);
+      } else if (last_pose_time_.nanoseconds() > 0 && now.nanoseconds() > 0 &&
+                 (now - last_pose_time_).seconds() > kPoseTimeoutSec) {
+        enterFailsafeLocked("本地姿態 /pose/filtered 逾時斷訊", now);
+      }
+    }
+
+    // 4. Service 單次請求逾時重置，允許重試
     if (pending_request_ && last_request_time_.nanoseconds() > 0 &&
         (now - last_request_time_).seconds() > kRequestTimeoutSec) {
       RCLCPP_WARN(node_.get_logger(), "[UAV %u] ArduPilot Service 回應超時，準備重試...", uav_id_);
@@ -440,7 +600,7 @@ void ArdupilotController::onTimer() {
             (last_request_time_.nanoseconds() == 0 || (now - last_request_time_).seconds() >= kRequestRetrySec)) {
           pending_request_ = true;
           last_request_time_ = now;
-          sendModeSwitch(kCopterModeGuided);
+          sendModeSwitch(kCopterModeGuided, ArdupilotState::SET_MODE_GUIDED, ArdupilotState::ARMING);
         }
         break;
 
@@ -472,13 +632,30 @@ void ArdupilotController::onTimer() {
         break;
 
       case ArdupilotState::FLYING_WAYPOINTS: {
+        auto finishAllWaypoints = [&]() {
+          // 先發煞停指令，確保進收尾狀態前無殘餘速度命令
+          if (control_mode_ == ArdupilotControlMode::CMD_VEL) {
+            publishZeroVelocityLocked(now);
+          }
+
+          if (post_mission_action_ == ArdupilotPostMissionAction::RTL) {
+            RCLCPP_INFO(node_.get_logger(), "[UAV %u] 所有航點完成，開始執行任務後 RTL 返航...", uav_id_);
+            transitionToLocked(ArdupilotState::SET_MODE_RTL);
+          } else if (post_mission_action_ == ArdupilotPostMissionAction::LAND) {
+            RCLCPP_INFO(node_.get_logger(), "[UAV %u] 所有航點完成，開始執行任務後原地降落 (LAND)...", uav_id_);
+            transitionToLocked(ArdupilotState::SET_MODE_LAND);
+          } else {
+            RCLCPP_INFO(node_.get_logger(), "[UAV %u] 所有航點完成，維持原地懸停待命 (HOVER)", uav_id_);
+            state_ = ArdupilotState::COMPLETED;
+            timer_->cancel();
+            completed_cb = on_completed_cb_;
+            reports_copy = telemetry_reports_;
+            completed_ok = true;
+          }
+        };
+
         if (current_wp_idx_ >= waypoints_.size()) {
-          stopMotionLocked(now);
-          state_ = ArdupilotState::COMPLETED;
-          timer_->cancel();
-          completed_cb = on_completed_cb_;
-          reports_copy = telemetry_reports_;
-          completed_ok = true;
+          finishAllWaypoints();
           break;
         }
 
@@ -506,7 +683,7 @@ void ArdupilotController::onTimer() {
           }
         }
 
-        // 2. 抵達判定：使用 [prev_rel_enu_, current_rel_enu] 線段到目標的最近距離
+        // 2. 抵達判定：使用 [prev_rel_enu_, current_rel_enu] 線段到目標的最近距離，對照 Auto / 自訂判定半徑
         float min_dist_to_target = cur_dist_3d;
         if (has_prev_rel_enu_) {
           const Eigen::Vector3f step = current_rel_enu - prev_rel_enu_;
@@ -520,7 +697,8 @@ void ArdupilotController::onTimer() {
         prev_rel_enu_ = current_rel_enu;
         has_prev_rel_enu_ = true;
 
-        if (min_dist_to_target < kPositionErrorThresholdM) {
+        const float wp_radius_m = computeWaypointRadiusLocked(is_final_waypoint);
+        if (min_dist_to_target < wp_radius_m) {
           ArdupilotTelemetryReport rep = recordReportLocked(current_wp_idx_, wp.target_enu_m, now);
           telemetry_reports_.push_back(rep);
 
@@ -528,17 +706,63 @@ void ArdupilotController::onTimer() {
           segment_initialized_ = false;
 
           if (current_wp_idx_ >= waypoints_.size()) {
-            // CMD_VEL 需發零速度煞停；CMD_GPS_POSE 已下發終點座標，讓飛控自然減速並懸停於終點
-            if (control_mode_ == ArdupilotControlMode::CMD_VEL) {
-              publishZeroVelocityLocked(now);
+            finishAllWaypoints();
+          }
+        }
+        break;
+      }
+
+      case ArdupilotState::SET_MODE_RTL:
+        if (!pending_request_ && mode_client_->service_is_ready() &&
+            (last_request_time_.nanoseconds() == 0 || (now - last_request_time_).seconds() >= kRequestRetrySec)) {
+          pending_request_ = true;
+          last_request_time_ = now;
+          sendModeSwitch(kCopterModeRtl, ArdupilotState::SET_MODE_RTL, ArdupilotState::WAIT_LANDED);
+        }
+        break;
+
+      case ArdupilotState::SET_MODE_LAND:
+        if (!pending_request_ && mode_client_->service_is_ready() &&
+            (last_request_time_.nanoseconds() == 0 || (now - last_request_time_).seconds() >= kRequestRetrySec)) {
+          pending_request_ = true;
+          last_request_time_ = now;
+          sendModeSwitch(kCopterModeLand, ArdupilotState::SET_MODE_LAND, ArdupilotState::WAIT_LANDED);
+        }
+        break;
+
+      case ArdupilotState::WAIT_LANDED: {
+        const double wait_elapsed_s = (state_enter_time_.nanoseconds() > 0) ? (now - state_enter_time_).seconds() : 0.0;
+        if (wait_elapsed_s > kLandingTimeoutSec) {
+          abortMissionNow("等待返航／降落著陸超時");
+          break;
+        }
+
+        if (wait_elapsed_s < kLandedMinWaitSec) {
+          break;
+        }
+
+        const float rel_z_m = cur_pos_enu_.z() - home_pos_enu_.z();
+        const float speed_m_s = cur_vel_enu_.norm();
+        if (rel_z_m <= kLandedAltThresholdM && speed_m_s <= kLandedSpeedThresholdMS) {
+          if (!has_landed_detect_start_) {
+            landed_detect_start_time_ = now;
+            has_landed_detect_start_ = true;
+          } else if ((now - landed_detect_start_time_).seconds() >= kLandedConfirmSec) {
+            if (mission_failed_) {
+              RCLCPP_WARN(node_.get_logger(), "[UAV %u] 異常／低電量保護著陸完成，任務以失敗結束", uav_id_);
+              state_ = ArdupilotState::FAILED;
+              completed_ok = false;
+            } else {
+              RCLCPP_INFO(node_.get_logger(), "[UAV %u] ArduPilot 任務後降落完成", uav_id_);
+              state_ = ArdupilotState::COMPLETED;
+              completed_ok = true;
             }
-            RCLCPP_INFO(node_.get_logger(), "[UAV %u] ArduPilot 所有航點飛行完成", uav_id_);
-            state_ = ArdupilotState::COMPLETED;
             timer_->cancel();
             completed_cb = on_completed_cb_;
             reports_copy = telemetry_reports_;
-            completed_ok = true;
           }
+        } else {
+          has_landed_detect_start_ = false;
         }
         break;
       }
@@ -604,7 +828,7 @@ void ArdupilotController::stepCmdVelVariableLocked(const ArdupilotWaypoint &wp, 
 
   // 機頭朝向 (Yaw 角速度 P 控制)
   float yaw_rate_rad_s = 0.0f;
-  if (wp.face_direction_of_travel && horiz_dist_m >= 1.5f) {
+  if (wp.face_direction_of_travel && horiz_dist_m >= kYawDeadbandM) {
     const float target_yaw_enu = std::atan2(horiz_vec.y(), horiz_vec.x());
     const float yaw_err = wrapPi(target_yaw_enu - cur_yaw_enu_rad_);
     yaw_rate_rad_s = std::clamp(kYawKp * yaw_err, -kMaxYawRateRadS, kMaxYawRateRadS);
@@ -670,7 +894,7 @@ void ArdupilotController::stepCmdVelFixedLocked(const ArdupilotWaypoint &wp, con
 
   // 機頭朝向 (Yaw 角速度 P 控制)
   float yaw_rate_rad_s = 0.0f;
-  if (wp.face_direction_of_travel && horiz_dist_m >= 1.5f) {
+  if (wp.face_direction_of_travel && horiz_dist_m >= kYawDeadbandM) {
     const float target_yaw_enu = std::atan2(horiz_vec.y(), horiz_vec.x());
     const float yaw_err = wrapPi(target_yaw_enu - cur_yaw_enu_rad_);
     yaw_rate_rad_s = std::clamp(kYawKp * yaw_err, -kMaxYawRateRadS, kMaxYawRateRadS);
@@ -805,7 +1029,7 @@ ArdupilotTelemetryReport ArdupilotController::recordReportLocked(size_t wp_index
     }
   }
 
-  if (telemetry_csv_.is_open()) {
+  if (enable_telemetry_csv_ && telemetry_csv_.is_open()) {
     telemetry_csv_ << report.waypoint_index << ',' << std::fixed << std::setprecision(3)
                    << report.target_position_enu_m.y() << ',' << report.target_position_enu_m.x() << ','
                    << -report.target_position_enu_m.z() << ',' << report.actual_position_enu_m.y() << ','
@@ -879,25 +1103,26 @@ void ArdupilotController::sendPrearmCheck() {
   });
 }
 
-void ArdupilotController::sendModeSwitch(uint8_t mode) {
+void ArdupilotController::sendModeSwitch(uint8_t mode, ArdupilotState expected_state, ArdupilotState next_state) {
   std::shared_ptr<ardupilot_msgs::srv::ModeSwitch_Request> req =
       std::make_shared<ardupilot_msgs::srv::ModeSwitch::Request>();
   req->mode = mode;
-  mode_client_->async_send_request(req, [this,
-                                         mode](rclcpp::Client<ardupilot_msgs::srv::ModeSwitch>::SharedFuture fut) {
-    std::lock_guard<std::mutex> lock(mtx_);
-    pending_request_ = false;
-    if (state_ != ArdupilotState::SET_MODE_GUIDED) {
-      return;
-    }
-    const std::shared_ptr<ardupilot_msgs::srv::ModeSwitch_Response> res = fut.get();
-    if (res->status || res->curr_mode == mode) {
-      RCLCPP_INFO(node_.get_logger(), "[UAV %u] 已切換至 GUIDED 模式", uav_id_);
-      transitionToLocked(ArdupilotState::ARMING);
-    } else {
-      RCLCPP_WARN(node_.get_logger(), "[UAV %u] 切換 GUIDED 失敗 (curr_mode=%u)，重試中...", uav_id_, res->curr_mode);
-    }
-  });
+  mode_client_->async_send_request(
+      req, [this, mode, expected_state, next_state](rclcpp::Client<ardupilot_msgs::srv::ModeSwitch>::SharedFuture fut) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        pending_request_ = false;
+        if (state_ != expected_state) {
+          return;
+        }
+        const std::shared_ptr<ardupilot_msgs::srv::ModeSwitch_Response> res = fut.get();
+        if (res->status || res->curr_mode == mode) {
+          RCLCPP_INFO(node_.get_logger(), "[UAV %u] 已切換至 %s 模式 (mode=%u)", uav_id_, modeName(mode), mode);
+          transitionToLocked(next_state);
+        } else {
+          RCLCPP_WARN(node_.get_logger(), "[UAV %u] 切換 %s 失敗 (curr_mode=%u)，重試中...", uav_id_, modeName(mode),
+                      res->curr_mode);
+        }
+      });
 }
 
 void ArdupilotController::sendArmMotors(bool arm) {

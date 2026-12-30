@@ -17,6 +17,20 @@ constexpr float kPhysicalMaxVertUpSpeed = 2.5f;  // 垂直爬升速度上限 (m/
 constexpr float kPhysicalMaxVertDnSpeed = 1.5f;  // 垂直下降速度上限 (m/s)
 constexpr float kMinFixedSpeedMS = 0.2f;         // TRAJECTORY_SETPOINT 固定速度下限保護 (m/s)
 
+// 路徑點抵達判定半徑設定（對齊 Ardupilot_control.cpp 最新版）
+constexpr float kMinManualWaypointRadiusM = 0.1f;  // 自訂判定半徑下限保護 (m)
+constexpr float kStartSettlingRadiusM = 1.5f;      // 起飛後 SettlingAtStart 穩定判定半徑 (m)
+constexpr float kAutoRadiusStopAndGoM = 0.40f;     // Auto: stop_and_go 固定緊湊半徑 (m)
+constexpr float kAutoRadiusFinalM = 0.40f;         // Auto: continuous 終點煞停半徑 (m)
+constexpr float kAutoRadiusContBaseM = 0.30f;      // Auto: continuous 中間點基礎誤差餘量 (m)
+constexpr float kAutoRadiusContVelGainS = 0.20f;   // Auto: continuous 中間點速度延遲餘量 (s)，6 m/s 時為 1.50 m
+constexpr float kAutoRadiusContMinM = 0.45f;       // Auto: continuous 中間點下限 (m)
+constexpr float kAutoRadiusContMaxM = 2.50f;       // Auto: continuous 中間點上限 (m)
+
+// 異常與低電量保護門檻（對齊 Ardupilot_control.cpp）
+constexpr float kLowBatteryFailsafePct = 20.0f;  // 低電量觸發保護門檻 (%)
+constexpr double kLocalPosTimeoutSec = 5.0;      // 飛行中本地位置異常 (NaN/Inf) 逾時保護 (s)
+
 // 前饋 + 位置回饋追蹤增益（對齊 ArduPilot）
 constexpr float kTrackKpXY = 2.0f;  // s^-1
 constexpr float kTrackKpZ = 2.5f;   // s^-1
@@ -36,12 +50,20 @@ constexpr float kYawDeadbandM = 1.5f;
 }  // namespace
 
 MyGotoMode::MyGotoMode(rclcpp::Node &node, PX4ControlMode control_mode, float fixed_speed_m_s,
-                       bool allow_variable_speed)
+                       bool allow_variable_speed, bool waypoint_radius_auto, float waypoint_radius_m,
+                       bool enable_telemetry_csv)
     : ModeBase(node, control_mode == PX4ControlMode::GOTO_SETPOINT ? kGotoModeName : kTrajectoryModeName),
+      UAV_ID(static_cast<uint16_t>(node.get_parameter("UAV_id").as_int())),
+      _segment_start_time(0, 0, node.get_clock()->get_clock_type()),
+      _last_valid_pos_time(0, 0, node.get_clock()->get_clock_type()),
       _control_mode(control_mode),
       _fixed_speed_m_s(std::clamp(fixed_speed_m_s, kMinFixedSpeedMS, kPhysicalMaxHorizSpeed)),
       // GOTO_SETPOINT 模式直接指定目標點，不套用固定／動態速度設定
-      _allow_variable_speed(control_mode == PX4ControlMode::TRAJECTORY_SETPOINT ? allow_variable_speed : false) {
+      _allow_variable_speed(control_mode == PX4ControlMode::TRAJECTORY_SETPOINT ? allow_variable_speed : false),
+      _waypoint_radius_auto(waypoint_radius_auto),
+      _waypoint_radius_m(std::isfinite(waypoint_radius_m) ? std::max(waypoint_radius_m, kMinManualWaypointRadiusM)
+                                                          : 1.5f),
+      _enable_telemetry_csv(enable_telemetry_csv) {
   // 依控制模式只註冊對應的 SetpointType，避免 ModeBase 旗標衝突與多餘 DDS topic 開銷
   if (_control_mode == PX4ControlMode::GOTO_SETPOINT) {
     _goto_setpoint = std::make_shared<px4_ros2::MulticopterGotoSetpointType>(*this);
@@ -50,12 +72,8 @@ MyGotoMode::MyGotoMode(rclcpp::Node &node, PX4ControlMode control_mode, float fi
   }
 
   _vehicle_local_position = std::make_shared<px4_ros2::OdometryLocalPosition>(*this);
-  // _vehicle_attitude = std::make_shared<px4_ros2::OdometryAttitude>(*this);
 
-  UAV_ID = static_cast<uint16_t>(node.get_parameter("UAV_id").as_int());
-
-  // 訂閱經 ros_gz_bridge 橋接過來的 Gazebo 電池狀態
-  // 開頭必須加 "/" 作為絕對路徑，才不會被加上 /px4_<id>/ 前綴
+  // 訂閱經 ros_gz_bridge 橋接過來的 Gazebo 電池狀態（絕對路徑避免被加上 /px4_<id>/ 前綴）
   const std::string battery_topic = "/model/H380_" + std::to_string(UAV_ID) + "/battery/linear_battery/state";
 
   _battery_sub = node.create_subscription<sensor_msgs::msg::BatteryState>(
@@ -82,22 +100,32 @@ MyGotoMode::MyGotoMode(rclcpp::Node &node, PX4ControlMode control_mode, float fi
         if (std::isfinite(msg->capacity) && msg->capacity > 0.0f && std::isfinite(msg->charge) && msg->charge >= 0.0f) {
           _battery_remaining_pct = std::clamp((msg->charge / msg->capacity) * 100.0f, 0.0f, 100.0f);
           _battery_discharged_mah = std::max(0.0f, (msg->capacity - msg->charge) * 1000.0f);
+          _has_battery_state = true;
         } else if (std::isfinite(msg->percentage) && msg->percentage >= 0.0f) {
           _battery_remaining_pct = (msg->percentage <= 1.0f) ? (msg->percentage * 100.0f) : msg->percentage;
+          _has_battery_state = true;
         }
       });
 
-  // 寫入 Telemetry 資料用
-  file_open();
+  // 依設定決定是否開啟 CSV 遙測檔
+  if (_enable_telemetry_csv) {
+    file_open();
+  }
 
-  if (_control_mode == PX4ControlMode::GOTO_SETPOINT) {
-    RCLCPP_INFO(node.get_logger(),
-                "[UAV %u] MyGotoMode 初始化完成 (介面: MulticopterGotoSetpointType，直接指定航點，航速由飛控參數決定)",
-                UAV_ID);
-  } else {
-    RCLCPP_INFO(node.get_logger(),
-                "[UAV %u] MyGotoMode 初始化完成 (介面: TrajectorySetpointType, 模式: %s, 固定速度設定: %.2f m/s)",
-                UAV_ID, _allow_variable_speed ? "動態變速" : "固定速度", _fixed_speed_m_s);
+  const char *ctrl_desc =
+      (_control_mode == PX4ControlMode::GOTO_SETPOINT)
+          ? "MulticopterGotoSetpointType"
+          : (_allow_variable_speed ? "TrajectorySetpointType (動態變速)" : "TrajectorySetpointType (固定速度)");
+  RCLCPP_INFO(node.get_logger(),
+              "[UAV %u] MyGotoMode 初始化完成 (介面=%s, fixed_speed=%.2f m/s, wp_radius=%s%.2f m, csv=%s)", UAV_ID,
+              ctrl_desc, _fixed_speed_m_s, _waypoint_radius_auto ? "Auto(fallback " : "", _waypoint_radius_m,
+              _enable_telemetry_csv ? "on" : "off");
+}
+
+MyGotoMode::~MyGotoMode() {
+  if (telemetry_csv_.is_open()) {
+    telemetry_csv_.flush();
+    telemetry_csv_.close();
   }
 }
 
@@ -117,12 +145,37 @@ const std::vector<WaypointTelemetryReport> &MyGotoMode::getTelemetryReports() co
 Eigen::Vector3f MyGotoMode::getCurrentPositionNed() const { return _vehicle_local_position->positionNed(); }
 Eigen::Vector3f MyGotoMode::getCurrentVelocityNed() const { return _vehicle_local_position->velocityNed(); }
 
+void MyGotoMode::triggerFailsafe(const std::string &reason) {
+  bool expected = false;
+  if (_failsafe_triggered.compare_exchange_strong(expected, true)) {
+    {
+      std::scoped_lock<std::mutex> lock(_failsafe_mutex);
+      _failsafe_reason = reason;
+    }
+    RCLCPP_ERROR(node().get_logger(), "[UAV %u] MyGotoMode 收到異常／低電量保護觸發: %s", UAV_ID, reason.c_str());
+  }
+}
+
+bool MyGotoMode::isFailsafeTriggered() const { return _failsafe_triggered.load(); }
+
+std::string MyGotoMode::getFailsafeReason() const {
+  std::scoped_lock<std::mutex> lock(_failsafe_mutex);
+  return _failsafe_reason;
+}
+
 void MyGotoMode::onActivate() {
   _state = State::SettlingAtStart;
   _start_position_set = false;
+  _completed_sent = false;
   _current_wp_index = 0;
   _segment_initialized = false;
   _has_prev_pos_ned = false;
+  _last_valid_pos_time = rclcpp::Time(0, 0, node().get_clock()->get_clock_type());
+  _failsafe_triggered = false;
+  {
+    std::scoped_lock<std::mutex> lock(_failsafe_mutex);
+    _failsafe_reason.clear();
+  }
   _reports.clear();
   _reports.reserve(_waypoints.size());
 }
@@ -132,9 +185,39 @@ void MyGotoMode::onDeactivate() {}
 void MyGotoMode::updateSetpoint(float dt_s) {
   (void)dt_s;
 
+  const rclcpp::Time now = node().get_clock()->now();
+  const Eigen::Vector3f current_pos_m = _vehicle_local_position->positionNed();
+
   if (!_start_position_set) {
-    _start_position_m = _vehicle_local_position->positionNed();
+    if (!current_pos_m.allFinite()) {
+      return;
+    }
+    _start_position_m = current_pos_m;
     _start_position_set = true;
+    _last_valid_pos_time = now;
+  }
+
+  const Eigen::Vector3f hold_pos_m =
+      current_pos_m.allFinite() ? current_pos_m : (_has_prev_pos_ned ? _prev_pos_ned_m : _start_position_m);
+
+  // 已送出 completed() 後僅維持煞停 setpoint，避免重複觸發完成事件
+  if (_completed_sent) {
+    stopMotion(hold_pos_m);
+    return;
+  }
+
+  // 飛行期間異常／低電量監控（SettlingAtStart 與 ExecutingWaypoints 皆檢核）
+  if (checkFailsafeConditions(current_pos_m, now)) {
+    stopMotion(hold_pos_m);
+    _completed_sent = true;
+    completed(px4_ros2::Result::Interrupted);
+    return;
+  }
+
+  // 暫時性 NaN/Inf 位置資料不送入控制迴路，先原地煞停等待恢復（逾時由上方 checkFailsafeConditions 接手）
+  if (!current_pos_m.allFinite()) {
+    stopMotion(hold_pos_m);
+    return;
   }
 
   switch (_state) {
@@ -157,9 +240,10 @@ void MyGotoMode::updateSetpoint(float dt_s) {
 
     case State::ExecutingWaypoints: {
       if (_current_wp_index >= _waypoints.size()) {
-        const Eigen::Vector3f hold_pos_m =
+        const Eigen::Vector3f final_hold_m =
             _waypoints.empty() ? _start_position_m : (_start_position_m + _waypoints.back().target_offset_ned_m);
-        stopMotion(hold_pos_m);
+        stopMotion(final_hold_m);
+        _completed_sent = true;
         completed(px4_ros2::Result::Success);
         return;
       }
@@ -172,8 +256,6 @@ void MyGotoMode::updateSetpoint(float dt_s) {
         _segment_initialized = true;
       }
 
-      const rclcpp::Time now = node().get_clock()->now();
-      const Eigen::Vector3f current_pos_m = _vehicle_local_position->positionNed();
       const float cur_dist_3d = (target_position_m - current_pos_m).norm();
       const bool is_final_waypoint = (_current_wp_index == _waypoints.size() - 1);
 
@@ -186,7 +268,7 @@ void MyGotoMode::updateSetpoint(float dt_s) {
         stepTrajectoryFixed(task, target_position_m, current_pos_m, is_final_waypoint);
       }
 
-      // 2. 抵達判定：使用 [_prev_pos_ned_m, current_pos_m] 線段到目標的最近距離
+      // 2. 抵達判定：使用 [_prev_pos_ned_m, current_pos_m] 線段到目標的最近距離，對照 Auto / 自訂判定半徑
       float min_dist_to_target = cur_dist_3d;
       if (_has_prev_pos_ned) {
         const Eigen::Vector3f step = current_pos_m - _prev_pos_ned_m;
@@ -200,19 +282,68 @@ void MyGotoMode::updateSetpoint(float dt_s) {
       _prev_pos_ned_m = current_pos_m;
       _has_prev_pos_ned = true;
 
-      if (min_dist_to_target < kPositionErrorThreshold) {
+      const float wp_radius_m = computeWaypointRadius(is_final_waypoint);
+      if (min_dist_to_target < wp_radius_m) {
         _reports.push_back(recordAndPrintReport(_current_wp_index, target_position_m));
         _current_wp_index++;
         _segment_initialized = false;
 
         if (_current_wp_index >= _waypoints.size()) {
           stopMotion(target_position_m);
+          _completed_sent = true;
           completed(px4_ros2::Result::Success);
           return;
         }
       }
     } break;
   }
+}
+
+float MyGotoMode::computeWaypointRadius(bool is_final_waypoint) const {
+  if (!_waypoint_radius_auto) {
+    return _waypoint_radius_m;
+  }
+
+  // stop_and_go（每點煞車）與 continuous 終點（套用煞車包絡線）皆採用緊湊固定半徑
+  if (_control_mode == PX4ControlMode::GOTO_SETPOINT || is_final_waypoint) {
+    return (_control_mode == PX4ControlMode::GOTO_SETPOINT) ? kAutoRadiusStopAndGoM : kAutoRadiusFinalM;
+  }
+
+  // continuous 中間航點：依實際速度與航段標稱 3D 速度較大者線性給出過點餘量
+  const float nominal_3d_speed = std::hypot(_max_horizontal_velocity_m_s, _max_vertical_velocity_m_s);
+  const Eigen::Vector3f cur_vel_ned = _vehicle_local_position->velocityNed();
+  const float cur_speed = cur_vel_ned.allFinite() ? cur_vel_ned.norm() : 0.0f;
+  const float ref_speed_m_s = std::max(cur_speed, nominal_3d_speed);
+  return std::clamp(kAutoRadiusContBaseM + kAutoRadiusContVelGainS * ref_speed_m_s, kAutoRadiusContMinM,
+                    kAutoRadiusContMaxM);
+}
+
+bool MyGotoMode::isLowBattery(float &remaining_pct_out) const {
+  std::scoped_lock<std::mutex> lock(_battery_mutex);
+  remaining_pct_out = _battery_remaining_pct;
+  return _has_battery_state && (_battery_remaining_pct <= kLowBatteryFailsafePct);
+}
+
+bool MyGotoMode::checkFailsafeConditions(const Eigen::Vector3f &current_pos_m, const rclcpp::Time &now) {
+  if (_failsafe_triggered.load()) {
+    return true;
+  }
+
+  float remaining_pct = -1.0f;
+  if (isLowBattery(remaining_pct)) {
+    triggerFailsafe("電量低於門檻 (" + std::to_string(static_cast<int>(remaining_pct)) + "%)");
+    return true;
+  }
+
+  if (current_pos_m.allFinite()) {
+    _last_valid_pos_time = now;
+  } else if (_last_valid_pos_time.nanoseconds() > 0 && now.nanoseconds() > 0 &&
+             (now - _last_valid_pos_time).seconds() > kLocalPosTimeoutSec) {
+    triggerFailsafe("本地位置資料異常 (NaN/Inf 逾時)");
+    return true;
+  }
+
+  return false;
 }
 
 float MyGotoMode::computeFixedSpeedDuration(const Eigen::Vector3f &seg_vec) const {
@@ -245,7 +376,7 @@ void MyGotoMode::stepTrajectoryVariable(const WaypointTask &task, const Eigen::V
   const float desired_duration_s = std::max(task.desired_duration_s, 0.2f);
   const float elapsed_s = static_cast<float>((now - _segment_start_time).seconds());
 
-  // 1. 時間參數化參考點 + 前饋速度 + 位置回饋（消除 1/remaining_time 暴衝與彎道側偏）
+  // 1. 時間參數化參考點 + 前饋速度 + 位置回饋
   const float alpha = std::clamp(elapsed_s / desired_duration_s, 0.0f, 1.0f);
   const Eigen::Vector3f ref_pos_ned = _segment_start_pos_m + alpha * seg_vec;
   const Eigen::Vector3f track_err_ned = ref_pos_ned - current_pos_m;
@@ -283,7 +414,6 @@ void MyGotoMode::stepTrajectoryVariable(const WaypointTask &task, const Eigen::V
   }
   vel_cmd_ned.z() = std::clamp(vel_cmd_ned.z(), -kPhysicalMaxVertUpSpeed, kPhysicalMaxVertDnSpeed);
 
-  // 機頭朝向控制
   if (!task.face_direction_of_travel || horiz_dist_m < kYawDeadbandM) {
     _trajectory_setpoint->update(vel_cmd_ned, std::nullopt, std::nullopt);
   } else {
@@ -351,7 +481,6 @@ void MyGotoMode::stepTrajectoryFixed(const WaypointTask &task, const Eigen::Vect
   }
   vel_cmd_ned.z() = std::clamp(vel_cmd_ned.z(), -kPhysicalMaxVertUpSpeed, kPhysicalMaxVertDnSpeed);
 
-  // 機頭朝向控制
   if (!task.face_direction_of_travel || horiz_dist_m < kYawDeadbandM) {
     _trajectory_setpoint->update(vel_cmd_ned, std::nullopt, std::nullopt);
   } else {
@@ -380,7 +509,7 @@ void MyGotoMode::stepGotoSetpoint(const WaypointTask &task, const Eigen::Vector3
 
 void MyGotoMode::stopMotion(const Eigen::Vector3f &hold_pos_m) {
   if (_control_mode == PX4ControlMode::GOTO_SETPOINT) {
-    if (_goto_setpoint) {
+    if (_goto_setpoint && hold_pos_m.allFinite()) {
       _goto_setpoint->update(hold_pos_m);
     }
   } else {
@@ -395,7 +524,6 @@ void MyGotoMode::initCurrentSegment(const Eigen::Vector3f &target_position_m) {
   _segment_start_time = node().get_clock()->now();
   _has_prev_pos_ned = false;
 
-  // 重置本航段的電池平均統計與起始消耗量
   {
     std::scoped_lock<std::mutex> lock(_battery_mutex);
     _seg_voltage_sum_v = 0.0;
@@ -422,14 +550,13 @@ void MyGotoMode::initCurrentSegment(const Eigen::Vector3f &target_position_m) {
       _allow_variable_speed ? kPhysicalMaxHorizSpeed : std::min(_fixed_speed_m_s, kPhysicalMaxHorizSpeed);
   const float max_vert_limit = (delta.z() <= 0.0f) ? kPhysicalMaxVertUpSpeed : kPhysicalMaxVertDnSpeed;
 
-  // 記錄該航段的理論標稱平均速度（供遙測報告與 CSV 記錄用）
   _max_horizontal_velocity_m_s = std::clamp(horiz_distance_m / duration_s, 0.0f, max_horiz_limit);
   _max_vertical_velocity_m_s = std::clamp(vert_distance_m / duration_s, 0.0f, max_vert_limit);
 }
 
 bool MyGotoMode::positionReached(const Eigen::Vector3f &target_position_m) const {
   const float position_error = (target_position_m - _vehicle_local_position->positionNed()).norm();
-  return position_error < kPositionErrorThreshold;
+  return position_error < kStartSettlingRadiusM;
 }
 
 WaypointTelemetryReport MyGotoMode::recordAndPrintReport(size_t wp_index, const Eigen::Vector3f &target_position_m) {
@@ -463,7 +590,7 @@ WaypointTelemetryReport MyGotoMode::recordAndPrintReport(size_t wp_index, const 
     }
   }
 
-  if (telemetry_csv_.is_open()) {
+  if (_enable_telemetry_csv && telemetry_csv_.is_open()) {
     telemetry_csv_ << report.waypoint_index << ',' << std::fixed << std::setprecision(3)
                    << report.target_position_ned_m.x() << ',' << report.target_position_ned_m.y() << ','
                    << report.target_position_ned_m.z() << ',' << report.actual_position_ned_m.x() << ','

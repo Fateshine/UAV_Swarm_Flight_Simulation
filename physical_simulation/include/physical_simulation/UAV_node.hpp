@@ -90,6 +90,14 @@ class UAVNode final : public rclcpp::Node {
   bool is_stop_and_go_{false};               // true: stop_and_go, false: continuous
   bool allow_variable_speed_{false};         // true: time 優先（動態變速）, false: speed 優先（定速）
 
+  bool waypoint_radius_auto_{true};         // true: 依速度自動決定抵達半徑, false: 使用 waypoint_radius_m_
+  float waypoint_radius_m_{1.5f};           // 手動指定的航點抵達判定半徑 (m)
+  std::string failsafe_action_{"rtl"};      // "rtl" or "land"
+  bool is_failsafe_rtl_{true};              // true: RTL 返航, false: 原地降落
+  std::string post_mission_action_{"rtl"};  // "rtl", "land", or "hover"
+  bool enable_action_feedback_{true};       // 是否發布 ROS 2 Action 即時狀態回饋
+  bool enable_telemetry_csv_{true};         // 是否輸出詳細遙測 CSV 報告
+
   // ===== ArduPilot 成員 =====
   // ArduPilot 多機命名空間前綴（多機為 "/ap_"，對應 /ap_1 ~ /ap_10）
   std::string ap_ns_prefix_{"/ap_"};

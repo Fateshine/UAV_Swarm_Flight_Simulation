@@ -1,10 +1,15 @@
 UAV:
-  UAV_count: 10              # 在這裡動態決定要開啟幾台無人機 (integer)
-  battery: "4S"              # 選擇的電池 (4S or 6S)
-  waypoint_mode: "continuous"  # 航點切換模式 (stop_and_go or continuous)
-  flight_priority: "Speed"   # 速度優先或時間優先 (Speed or Time)
-  speed: 6.0                 # 期望的固定速度 m/s (float)
+  UAV_count: 10                # 在這裡動態決定要開啟幾台無人機 (integer)
+  battery: "4S"                # 選擇的電池 (4S or 6S)
+  waypoint_mode: "stop_and_go"  # 航點切換模式 (stop_and_go or continuous)
+  flight_priority: "Time"      # 速度優先或時間優先 (Speed or Time)
+  speed: 6.0                   # 期望的固定速度 m/s (float)
+  waypoint_radius: "Auto"      # 路徑點抵達判定半徑 (float 公尺 或 "Auto" 依速度自動決定)
+  failsafe_action: "RTL"       # 異常／低電量策略 (RTL or Land)
+  post_mission_action: "Hover"   # 任務完成後動作 (RTL / Land / Hover)
 
 System:
-  use_sim_time: True          # 是否使用 Gazebo 時鐘 (True or False)
-  flight_control: "Ardupilot" # 選擇的飛控軟體 (PX4 or Ardupilot)
+  use_sim_time: True           # 是否使用 Gazebo 時鐘 (True or False)
+  flight_control: "PX4"        # 選擇的飛控軟體 (PX4 or Ardupilot)
+  enable_action_feedback: False # 是否開啟 ROS 2 Action 即時狀態回饋 (True or False)
+  enable_telemetry_csv: True   # 是否輸出詳細遙測報告成 CSV 檔 (True or False)

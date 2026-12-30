@@ -44,7 +44,7 @@ void UAVNode::ParmInit() {
   // --- waypoint_mode ---
   rcl_interfaces::msg::ParameterDescriptor wp_mode_desc{};
   wp_mode_desc.description =
-      "Waypoint transition mode: \"stop_and_go\" (ArduPilot /cmd_gps_pose native Go-To) "
+      "Waypoint transition mode: \"stop_and_go\" (ArduPilot /cmd_gps_pose or PX4 MulticopterGotoSetpointType) "
       "or \"continuous\" (continuous velocity tracking).";
   wp_mode_desc.read_only = true;
   this->declare_parameter<std::string>("waypoint_mode", "continuous", wp_mode_desc);
@@ -76,22 +76,88 @@ void UAVNode::ParmInit() {
   speed_desc.read_only = true;
   this->declare_parameter<double>("fixed_speed_m_s", 6.0, speed_desc);
   fixed_speed_m_s_ = static_cast<float>(this->get_parameter("fixed_speed_m_s").as_double());
-  if (!(fixed_speed_m_s_ > 0.0f)) {
+  if (!(fixed_speed_m_s_ > 0.0f && std::isfinite(fixed_speed_m_s_))) {
     RCLCPP_WARN(this->get_logger(), "[UAV %u] 無效的 fixed_speed_m_s (%.2f)，已回退為 6.00 m/s", UAV_ID_,
                 fixed_speed_m_s_);
     fixed_speed_m_s_ = 6.0f;
   }
 
-  if (is_ardupilot_ && is_stop_and_go_) {
+  // --- waypoint_radius_auto ---
+  rcl_interfaces::msg::ParameterDescriptor wp_radius_auto_desc{};
+  wp_radius_auto_desc.description = "Automatically compute waypoint acceptance radius from flight speed when true.";
+  wp_radius_auto_desc.read_only = true;
+  this->declare_parameter<bool>("waypoint_radius_auto", true, wp_radius_auto_desc);
+  waypoint_radius_auto_ = this->get_parameter("waypoint_radius_auto").as_bool();
+
+  // --- waypoint_radius_m ---
+  rcl_interfaces::msg::ParameterDescriptor wp_radius_m_desc{};
+  wp_radius_m_desc.description =
+      "Manual waypoint acceptance radius in meters (used when waypoint_radius_auto is false).";
+  wp_radius_m_desc.read_only = true;
+  this->declare_parameter<double>("waypoint_radius_m", 1.5, wp_radius_m_desc);
+  waypoint_radius_m_ = static_cast<float>(this->get_parameter("waypoint_radius_m").as_double());
+  if (!(waypoint_radius_m_ > 0.0f && std::isfinite(waypoint_radius_m_))) {
+    RCLCPP_WARN(this->get_logger(), "[UAV %u] 無效的 waypoint_radius_m (%.2f)，已回退為 1.50 m", UAV_ID_,
+                waypoint_radius_m_);
+    waypoint_radius_m_ = 1.5f;
+  }
+
+  // --- failsafe_action ---
+  rcl_interfaces::msg::ParameterDescriptor failsafe_desc{};
+  failsafe_desc.description = "Emergency or low-battery failsafe action: \"rtl\" or \"land\".";
+  failsafe_desc.read_only = true;
+  this->declare_parameter<std::string>("failsafe_action", "rtl", failsafe_desc);
+  failsafe_action_ = toLower(this->get_parameter("failsafe_action").as_string());
+  if (failsafe_action_ != "rtl" && failsafe_action_ != "land") {
+    RCLCPP_WARN(this->get_logger(), "[UAV %u] 未知的 failsafe_action '%s'，已回退為 'rtl'", UAV_ID_,
+                failsafe_action_.c_str());
+    failsafe_action_ = "rtl";
+  }
+  is_failsafe_rtl_ = (failsafe_action_ == "rtl");
+
+  // --- post_mission_action ---
+  rcl_interfaces::msg::ParameterDescriptor post_mission_desc{};
+  post_mission_desc.description =
+      "Action after completing all waypoints: \"rtl\" (return to launch), \"land\" (land in place), "
+      "or \"hover\" (hold position without landing).";
+  post_mission_desc.read_only = true;
+  this->declare_parameter<std::string>("post_mission_action", "rtl", post_mission_desc);
+  post_mission_action_ = toLower(this->get_parameter("post_mission_action").as_string());
+  if (post_mission_action_ != "rtl" && post_mission_action_ != "land" && post_mission_action_ != "hover") {
+    RCLCPP_WARN(this->get_logger(), "[UAV %u] 未知的 post_mission_action '%s'，已回退為 'rtl'", UAV_ID_,
+                post_mission_action_.c_str());
+    post_mission_action_ = "rtl";
+  }
+
+  // --- enable_action_feedback ---
+  rcl_interfaces::msg::ParameterDescriptor feedback_desc{};
+  feedback_desc.description = "Enable real-time ROS 2 Action feedback publishing.";
+  feedback_desc.read_only = true;
+  this->declare_parameter<bool>("enable_action_feedback", true, feedback_desc);
+  enable_action_feedback_ = this->get_parameter("enable_action_feedback").as_bool();
+
+  // --- enable_telemetry_csv ---
+  rcl_interfaces::msg::ParameterDescriptor csv_desc{};
+  csv_desc.description = "Enable exporting detailed waypoint telemetry reports to CSV.";
+  csv_desc.read_only = true;
+  this->declare_parameter<bool>("enable_telemetry_csv", true, csv_desc);
+  enable_telemetry_csv_ = this->get_parameter("enable_telemetry_csv").as_bool();
+
+  if (is_stop_and_go_) {
     RCLCPP_WARN(this->get_logger(),
-                "[UAV %u] waypoint_mode=stop_and_go 使用 /ap/cmd_gps_pose 原生 Go-To，"
+                "[UAV %u] waypoint_mode=stop_and_go 使用 %s，"
                 "flight_priority (%s) 與 fixed_speed_m_s (%.2f) 不會套用至航速控制",
-                UAV_ID_, flight_priority_.c_str(), fixed_speed_m_s_);
+                UAV_ID_, is_ardupilot_ ? "/cmd_gps_pose 原生 Go-To" : "MulticopterGotoSetpointType",
+                flight_priority_.c_str(), fixed_speed_m_s_);
   }
 
   RCLCPP_INFO(this->get_logger(),
-              "[UAV %u] 參數載入完成: fc=%s, waypoint_mode=%s, flight_priority=%s, fixed_speed=%.2f m/s", UAV_ID_,
-              is_ardupilot_ ? "ardupilot" : "px4", waypoint_mode_.c_str(), flight_priority_.c_str(), fixed_speed_m_s_);
+              "[UAV %u] 參數載入完成: fc=%s, waypoint_mode=%s, flight_priority=%s, fixed_speed=%.2f m/s, "
+              "wp_radius_auto=%s (manual=%.2f m), failsafe=%s, post_mission=%s, action_feedback=%s, telemetry_csv=%s",
+              UAV_ID_, is_ardupilot_ ? "ardupilot" : "px4", waypoint_mode_.c_str(), flight_priority_.c_str(),
+              fixed_speed_m_s_, waypoint_radius_auto_ ? "true" : "false", waypoint_radius_m_, failsafe_action_.c_str(),
+              post_mission_action_.c_str(), enable_action_feedback_ ? "true" : "false",
+              enable_telemetry_csv_ ? "true" : "false");
 }
 
 void UAVNode::MemoryInit() {
@@ -101,11 +167,19 @@ void UAVNode::MemoryInit() {
   const PX4ControlMode px4_control_mode =
       is_stop_and_go_ ? PX4ControlMode::GOTO_SETPOINT : PX4ControlMode::TRAJECTORY_SETPOINT;
 
+  PX4PostMissionAction px4_post_mission_action = PX4PostMissionAction::RTL;
+  if (post_mission_action_ == "land") {
+    px4_post_mission_action = PX4PostMissionAction::LAND;
+  } else if (post_mission_action_ == "hover") {
+    px4_post_mission_action = PX4PostMissionAction::HOVER;
+  }
+
   if (!is_ardupilot_) {
     // 建立 MyGotoMode (注入 *this) 與 MyGotoExecutor
-    _goto_mode = std::make_unique<MyGotoMode>(*this, px4_control_mode, fixed_speed_m_s_, allow_variable_speed_);
+    _goto_mode = std::make_unique<MyGotoMode>(*this, px4_control_mode, fixed_speed_m_s_, allow_variable_speed_,
+                                              waypoint_radius_auto_, waypoint_radius_m_, enable_telemetry_csv_);
 
-    _goto_executor = std::make_unique<MyGotoExecutor>(*_goto_mode, true);
+    _goto_executor = std::make_unique<MyGotoExecutor>(*_goto_mode, true, is_failsafe_rtl_, px4_post_mission_action);
   }
 }
 
@@ -174,10 +248,18 @@ void UAVNode::Ros2MsgInit() {
     const ArdupilotControlMode ap_control_mode =
         is_stop_and_go_ ? ArdupilotControlMode::CMD_GPS_POSE : ArdupilotControlMode::CMD_VEL;
 
+    ArdupilotPostMissionAction ap_post_mission_action = ArdupilotPostMissionAction::RTL;
+    if (post_mission_action_ == "land") {
+      ap_post_mission_action = ArdupilotPostMissionAction::LAND;
+    } else if (post_mission_action_ == "hover") {
+      ap_post_mission_action = ArdupilotPostMissionAction::HOVER;
+    }
+
     ardupilot_controller_ = std::make_unique<ArdupilotController>(
         *this, UAV_ID_, ap_prefix, callback_group_MutuallyExclusive_,
         "",  // battery_topic 留空，維持預設 /model/H380_<id>/battery/linear_battery/state
-        ap_control_mode, fixed_speed_m_s_, allow_variable_speed_);
+        ap_control_mode, fixed_speed_m_s_, allow_variable_speed_, waypoint_radius_auto_, waypoint_radius_m_,
+        enable_telemetry_csv_, is_failsafe_rtl_, ap_post_mission_action);
   }
 }
 
@@ -426,39 +508,41 @@ void UAVNode::ExecutePX4Flight(const std::shared_ptr<FlightGoalHandle> goal_hand
   // =========================================================================
   // 5. 啟動 非同步 Timer：定期檢查 Cancel 並發布即時遙測 Feedback
   // =========================================================================
-  _feedback_timer =
-      this->create_timer(std::chrono::milliseconds(1000),  // 1Hz (1000ms)
-                         [this, goal_handle]() {
-                           // (a) 檢查 Client 是否發送了取消請求
-                           if (goal_handle->is_canceling()) {
-                             if (_feedback_timer) {
-                               _feedback_timer->cancel();
+  if (enable_action_feedback_) {
+    _feedback_timer =
+        this->create_timer(std::chrono::milliseconds(1000),  // 1Hz (1000ms)
+                           [this, goal_handle]() {
+                             // (a) 檢查 Client 是否發送了取消請求
+                             if (goal_handle->is_canceling()) {
+                               if (_feedback_timer) {
+                                 _feedback_timer->cancel();
+                               }
+                               _goto_executor->onDeactivate(px4_ros2::ModeExecutorBase::DeactivateReason::Other);
+                               goal_handle->canceled(UAV_result_status_);
+                               return;
                              }
-                             _goto_executor->onDeactivate(px4_ros2::ModeExecutorBase::DeactivateReason::Other);
-                             goal_handle->canceled(UAV_result_status_);
-                             return;
-                           }
 
-                           // (b) 從 PX4 Executor 讀取即時模擬器位置與速度 (NED)
-                           const Eigen::Vector3f curr_pos_ned = _goto_executor->getCurrentPositionNed();
-                           const Eigen::Vector3f curr_vel_ned = _goto_executor->getCurrentVelocityNed();
+                             // (b) 從 PX4 Executor 讀取即時模擬器位置與速度 (NED)
+                             const Eigen::Vector3f curr_pos_ned = _goto_executor->getCurrentPositionNed();
+                             const Eigen::Vector3f curr_vel_ned = _goto_executor->getCurrentVelocityNed();
 
-                           // (c) 轉換為 ROS 2 ENU 座標並填入 UAV_feedback_->trajectorypoint
-                           auto &fb_pt = UAV_feedback_->trajectorypoint;
-                           fb_pt.header.stamp = this->get_clock()->now();
-                           fb_pt.header.frame_id = "map";
+                             // (c) 轉換為 ROS 2 ENU 座標並填入 UAV_feedback_->trajectorypoint
+                             auto &fb_pt = UAV_feedback_->trajectorypoint;
+                             fb_pt.header.stamp = this->get_clock()->now();
+                             fb_pt.header.frame_id = "map";
 
-                           fb_pt.pose.position.x = curr_pos_ned.y();   // East  = NED_Y
-                           fb_pt.pose.position.y = curr_pos_ned.x();   // North = NED_X
-                           fb_pt.pose.position.z = -curr_pos_ned.z();  // Up    = -NED_Z
+                             fb_pt.pose.position.x = curr_pos_ned.y();   // East  = NED_Y
+                             fb_pt.pose.position.y = curr_pos_ned.x();   // North = NED_X
+                             fb_pt.pose.position.z = -curr_pos_ned.z();  // Up    = -NED_Z
 
-                           fb_pt.velocity.linear.x = curr_vel_ned.y();
-                           fb_pt.velocity.linear.y = curr_vel_ned.x();
-                           fb_pt.velocity.linear.z = -curr_vel_ned.z();
+                             fb_pt.velocity.linear.x = curr_vel_ned.y();
+                             fb_pt.velocity.linear.y = curr_vel_ned.x();
+                             fb_pt.velocity.linear.z = -curr_vel_ned.z();
 
-                           // (d) 發布 Feedback 給 Action Client
-                           goal_handle->publish_feedback(UAV_feedback_);
-                         });
+                             // (d) 發布 Feedback 給 Action Client
+                             goal_handle->publish_feedback(UAV_feedback_);
+                           });
+  }
 
   // =========================================================================
   // 6. 啟動 PX4 Executor 狀態機 (非阻塞，立即返回並釋放 Thread)
@@ -579,33 +663,35 @@ void UAVNode::ExecuteArdupilotFlight(const std::shared_ptr<FlightGoalHandle> goa
       });
 
   // 3. 啟動 1Hz Feedback Timer
-  _feedback_timer = this->create_timer(
-      std::chrono::milliseconds(1000),
-      [this, goal_handle]() {
-        if (goal_handle->is_canceling()) {
-          ardupilot_controller_->stopMission();
-          goal_handle->canceled(UAV_result_status_);
-          return;
-        }
+  if (enable_action_feedback_) {
+    _feedback_timer = this->create_timer(
+        std::chrono::milliseconds(1000),
+        [this, goal_handle]() {
+          if (goal_handle->is_canceling()) {
+            ardupilot_controller_->stopMission();
+            goal_handle->canceled(UAV_result_status_);
+            return;
+          }
 
-        const Eigen::Vector3f curr_pos_enu = ardupilot_controller_->getCurrentPositionEnu();
-        const Eigen::Vector3f curr_vel_enu = ardupilot_controller_->getCurrentVelocityEnu();
+          const Eigen::Vector3f curr_pos_enu = ardupilot_controller_->getCurrentPositionEnu();
+          const Eigen::Vector3f curr_vel_enu = ardupilot_controller_->getCurrentVelocityEnu();
 
-        auto &fb_pt = UAV_feedback_->trajectorypoint;
-        fb_pt.header.stamp = this->get_clock()->now();
-        fb_pt.header.frame_id = "map";
+          auto &fb_pt = UAV_feedback_->trajectorypoint;
+          fb_pt.header.stamp = this->get_clock()->now();
+          fb_pt.header.frame_id = "map";
 
-        fb_pt.pose.position.x = curr_pos_enu.x();
-        fb_pt.pose.position.y = curr_pos_enu.y();
-        fb_pt.pose.position.z = curr_pos_enu.z();
+          fb_pt.pose.position.x = curr_pos_enu.x();
+          fb_pt.pose.position.y = curr_pos_enu.y();
+          fb_pt.pose.position.z = curr_pos_enu.z();
 
-        fb_pt.velocity.linear.x = curr_vel_enu.x();
-        fb_pt.velocity.linear.y = curr_vel_enu.y();
-        fb_pt.velocity.linear.z = curr_vel_enu.z();
+          fb_pt.velocity.linear.x = curr_vel_enu.x();
+          fb_pt.velocity.linear.y = curr_vel_enu.y();
+          fb_pt.velocity.linear.z = curr_vel_enu.z();
 
-        goal_handle->publish_feedback(UAV_feedback_);
-      },
-      callback_group_MutuallyExclusive_);
+          goal_handle->publish_feedback(UAV_feedback_);
+        },
+        callback_group_MutuallyExclusive_);
+  }
 
   // 4. 等待共同起飛時間戳 start_time_ 後觸發 ArduPilot 任務
   const float takeoff_alt = ap_waypoints->front().target_enu_m.z();

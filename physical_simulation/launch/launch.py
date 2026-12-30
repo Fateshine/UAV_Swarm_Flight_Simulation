@@ -69,6 +69,45 @@ def generate_launch_description():
     # 強制轉 float，避免 YAML 誤寫成整數 6 時 ROS 2 將其識別為 INTEGER 導致 C++ 讀取型別錯誤
     fixed_speed_m_s = float(config["UAV"].get("speed", 6.0))
 
+    # 路徑點抵達範圍判定（支援正數 float/int 公尺，或 "Auto" 交由程式依速度計算）
+    raw_wp_radius = config["UAV"].get("waypoint_radius", "Auto")
+    if isinstance(raw_wp_radius, str) and raw_wp_radius.strip().lower() == "auto":
+        waypoint_radius_auto = True
+        waypoint_radius_m = 1.5  # Auto 模式下的預設回退值，實際門檻由 C++ 依速度計算
+    else:
+        try:
+            parsed_radius = float(raw_wp_radius)
+            if not (0.0 < parsed_radius < float("inf")):
+                raise ValueError("radius must be a finite positive number")
+            waypoint_radius_auto = False
+            waypoint_radius_m = parsed_radius
+        except (TypeError, ValueError):
+            print(
+                f"[WARN] 無效的 waypoint_radius='{raw_wp_radius}'，已回退為 Auto 模式"
+            )
+            waypoint_radius_auto = True
+            waypoint_radius_m = 1.5
+
+    # 異常／低電量策略（正規化為 "rtl" 或 "land"）
+    failsafe_action = str(config["UAV"].get("failsafe_action", "RTL")).strip().lower()
+    if failsafe_action not in ("rtl", "land"):
+        print(f"[WARN] 無效的 failsafe_action='{failsafe_action}'，已回退為 'rtl'")
+        failsafe_action = "rtl"
+
+    # 任務完成後動作策略（正規化為 "rtl"、"land" 或 "hover"）
+    post_mission_action = (
+        str(config["UAV"].get("post_mission_action", "RTL")).strip().lower()
+    )
+    if post_mission_action not in ("rtl", "land", "hover"):
+        print(
+            f"[WARN] 無效的 post_mission_action='{post_mission_action}'，已回退為 'rtl'"
+        )
+        post_mission_action = "rtl"
+
+    # 即時狀態回饋與遙測 CSV 輸出開關
+    enable_action_feedback = bool(config["System"].get("enable_action_feedback", True))
+    enable_telemetry_csv = bool(config["System"].get("enable_telemetry_csv", True))
+
     # =========================================================================
     # 2. 路徑設定
     # =========================================================================
@@ -244,6 +283,7 @@ def generate_launch_description():
             )
             launch_actions.append(px4_sitl_process)
 
+            # PX4
             uav_node = ComposableNode(
                 package=pkg_name,
                 plugin="UAVNode",
@@ -256,6 +296,12 @@ def generate_launch_description():
                     {"waypoint_mode": waypoint_mode},
                     {"flight_priority": flight_priority},
                     {"fixed_speed_m_s": fixed_speed_m_s},
+                    {"waypoint_radius_auto": waypoint_radius_auto},
+                    {"waypoint_radius_m": waypoint_radius_m},
+                    {"failsafe_action": failsafe_action},
+                    {"post_mission_action": post_mission_action},
+                    {"enable_action_feedback": enable_action_feedback},
+                    {"enable_telemetry_csv": enable_telemetry_csv},
                 ],
                 extra_arguments=[{"use_intra_process_comms": True}],
             )
@@ -374,7 +420,7 @@ def generate_launch_description():
             )
             ap_spawn_actions.append(spawn_node)
 
-            # 6B.5 建立對應的 UAVNode
+            # ArduPilot
             uav_node = ComposableNode(
                 package=pkg_name,
                 plugin="UAVNode",
@@ -387,6 +433,12 @@ def generate_launch_description():
                     {"waypoint_mode": waypoint_mode},
                     {"flight_priority": flight_priority},
                     {"fixed_speed_m_s": fixed_speed_m_s},
+                    {"waypoint_radius_auto": waypoint_radius_auto},
+                    {"waypoint_radius_m": waypoint_radius_m},
+                    {"failsafe_action": failsafe_action},
+                    {"post_mission_action": post_mission_action},
+                    {"enable_action_feedback": enable_action_feedback},
+                    {"enable_telemetry_csv": enable_telemetry_csv},
                 ],
                 extra_arguments=[{"use_intra_process_comms": True}],
             )
